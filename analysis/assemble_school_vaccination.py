@@ -2,8 +2,9 @@
 Build the school-level and county-level vaccination files from the school
 sources: Chen & Bento, the Washington Post, and the state files (data/schools/
 state_files_schools.csv, school-level files published by the states; optional).
-The rules are in src/outbreak_size/school_vaccination.py; the constants are in
-params.yml, school_vaccination.
+The rules are in src/outbreak_size/school_vaccination.py; the settings are in
+params.yml, school_vaccination, and what is known about each state's files in
+src/outbreak_size/school_source_facts.py.
 
 Run from the repo root, after the R converter and after
 analysis/00_explore_data.py (the county files carry a QC flag that compares
@@ -26,6 +27,7 @@ import os
 import polars as pl
 import yaml
 
+from outbreak_size import school_source_facts
 from outbreak_size import school_vaccination as sv
 
 data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
@@ -35,7 +37,10 @@ output_dir = os.path.join(
 os.makedirs(output_dir, exist_ok=True)
 
 with open("params.yml", "r") as f:
-    cfg = yaml.safe_load(f)["school_vaccination"]
+    cfg = {
+        **yaml.safe_load(f)["school_vaccination"],
+        **school_source_facts.settings(),
+    }
 
 log = sv.QCLog()
 
@@ -82,7 +87,8 @@ wapo = sv.read_washington_post(raw_wapo, log)
 log.count(sv.CHEN_BENTO, "read", chen_bento.height, chen_bento.height)
 log.count(sv.WAPO, "read", wapo.height, wapo.height)
 
-# 2-4. place checks, value checks, duplicates (each source on its own)
+# 2-5. place checks, fallback points, value checks, duplicates (each source on
+# its own)
 chen_bento = step(
     chen_bento,
     sv.CHEN_BENTO,
@@ -210,16 +216,41 @@ state_files = step(
 chen_bento = sv.count_schools_at_point(chen_bento)
 wapo = sv.count_schools_at_point(wapo)
 
-# 5. copied years (flagged, nothing removed)
+# 6. copied years (flagged, nothing removed)
 chen_bento, copied_checks = sv.flag_copied_years(
     chen_bento,
     cfg["copied_year_unchanged_share"],
     cfg["copied_year_min_schools"],
 )
 
+# 8 (before the flags). The enrollment basis of each state (is the enrollment
+# the denominator of the rate?) is measured on the two sources as they are here
+# (cfg["enrollment_basis_test"]), and used by the flags below. A state whose
+# basis differs from the last run's diagnostic is reported: the basis decides
+# which enrollments count as a denominator, so a change should not pass unseen.
+basis_diagnostic = sv.enrollment_denominator_test(
+    pl.concat([chen_bento, wapo], how="diagonal_relaxed"),
+    cfg["enrollment_basis_test"],
+)
+BASIS_FILE = os.path.join(output_dir, "enrollment_basis_diagnostic.csv")
+if os.path.exists(BASIS_FILE):
+    changed = sv.changed_enrollment_basis(
+        pl.read_csv(BASIS_FILE), basis_diagnostic
+    )
+    if changed.height:
+        print(
+            "WARNING: the enrollment basis of these states differs from the "
+            "last run's diagnostic:"
+        )
+        print(changed)
+cfg = {
+    **cfg,
+    "enrollment_basis": sv.enrollment_basis_settings(basis_diagnostic),
+}
+
 
 def assemble():
-    """Source selection, borrowed enrollment, inherited types, flags, the two files."""
+    """Steps 7 and 8: source selection, borrowed enrollment, inherited types, flags, the two files."""
     selected, choice = sv.select_sources(chen_bento, wapo, state_files, cfg)
     selected, borrowed = sv.borrow_enrollment(selected, chen_bento, cfg)
     selected = sv.inherit_school_types(selected, wapo, cfg)
@@ -234,7 +265,7 @@ def assemble():
 
 
 schools, county_table, borrowed, selected, choice = assemble()
-# the QC flag of panel d: the mean school rate within school_mean_qc_max_gap_pp of the county MMR of the same school year
+# 9. the county MMR QC flag of panel d: the mean school rate within school_mean_qc_max_gap_pp of the county MMR of the same school year
 # (processed_vaccinations_data.csv labels a school year by its start year); an imputed county MMR makes the flag empty
 county_mmr = pl.read_csv(
     os.path.join(data_dir, "processed_vaccinations_data.csv"),
@@ -293,9 +324,7 @@ sv.seam_diagnostics(chen_bento, wapo, choice).write_csv(
     os.path.join(output_dir, "seam_diagnostics.csv")
 )
 borrowed.write_csv(os.path.join(output_dir, "borrow_diagnostics.csv"))
-sv.enrollment_denominator_test(
-    pl.concat([chen_bento, wapo], how="diagonal_relaxed")
-).write_csv(os.path.join(output_dir, "enrollment_basis_diagnostic.csv"))
+basis_diagnostic.write_csv(BASIS_FILE)
 print(log.counts_frame())
 print(
     f"{county_table.height} county-years in {county_table['state'].n_unique()} states: "

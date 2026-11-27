@@ -2,8 +2,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-from outbreak_size.county_scores import CONDITIONS
+from outbreak_size.county_scores import CONDITIONS, count_columns
 from outbreak_size.model_selection import (
+    EVENT_WEIGHT_COLUMN,
     LARGEST_GAP_COLUMN,
     MEAN_AUROC_COLUMN,
     MEAN_GAP_COLUMN,
@@ -14,8 +15,8 @@ from outbreak_size.model_selection import (
 )
 
 YEARS = (2021, 2022, 2023, 2024, 2025)
-# AUROC for 5+ cases of the cases including imports, by model and year
-AUROC5 = {
+# AUROC for 10+ cases of the cases including imports, by model and year
+AUROC10 = {
     "Statistical: A": [0.9, 0.6, 0.5, 0.7, 0.75],
     "Statistical: B": [0.8, 0.9, 0.6, 0.6, 0.65],
     "Statistical: C": [0.7, 0.7, 0.9, 0.8, 0.85],
@@ -25,7 +26,7 @@ AUROC5 = {
     "Vaccine coverage rank order": [0.1, 0.1, 0.1, 0.1, 0.1],
     "Population size rank order": [0.3, 0.3, 0.3, 0.3, 0.3],
 }
-# the places with 5+ cases (the events) of each year
+# the places with 10+ cases (the events) of each year
 EVENTS = {2021: 2, 2022: 4, 2023: 4, 2024: 8, 2025: 62}
 POOLS = {
     "Statistical": ["Statistical: A", "Statistical: B", "Statistical: C"],
@@ -38,26 +39,28 @@ COMPARATORS = {
 }
 
 
-def toy_table(auroc5=AUROC5, auprc5=None, events=EVENTS):
+def toy_table(auroc10=AUROC10, auprc10=None, events=EVENTS):
     """A table of scores with the columns the selection reads. The other
-    scores are fixed functions of the AUROC for 5+ cases (the AUPRC for 5+
-    cases a tenth of it, the AUROC for 10+ a point lower, the AUPRC for 10+ a
+    scores are fixed functions of the AUROC for 10+ cases (the AUPRC for 10+
+    cases a tenth of it, the AUROC for 5+ a point lower, the AUPRC for 5+ a
     twentieth), and the outbreak cases score half a point higher."""
     rows = []
-    for model, values in auroc5.items():
-        for year, au5 in zip(YEARS, values):
-            ap5 = au5 / 10 if auprc5 is None else auprc5[model][year - 2021]
+    for model, values in auroc10.items():
+        for year, au10 in zip(YEARS, values):
+            ap10 = (
+                au10 / 10 if auprc10 is None else auprc10[model][year - 2021]
+            )
             for condition, shift in zip(CONDITIONS, (0.0, 0.5)):
                 rows.append(
                     {
                         "Model": model,
                         "Evaluation year": str(year),
                         "Condition": condition,
-                        "Places with 5+ cases": events[year],
-                        "AUROC, 5+ (%)": au5 + shift,
-                        "AUPRC, 5+ (%)": ap5 + shift,
-                        "AUROC, 10+ (%)": au5 - 1 + shift,
-                        "AUPRC, 10+ (%)": au5 / 20 + shift,
+                        "Places with 10+ cases": events[year],
+                        "AUROC, 10+ (%)": au10 + shift,
+                        "AUPRC, 10+ (%)": ap10 + shift,
+                        "AUROC, 5+ (%)": au10 - 1 + shift,
+                        "AUPRC, 5+ (%)": au10 / 20 + shift,
                     }
                 )
     return pl.from_dicts(rows)
@@ -164,7 +167,7 @@ def test_the_best_of_a_pool_weights_every_year_by_its_events():
     )
     assert best_of_pool(s3, "Statistical", YEARS) == "Statistical: Y"
     # the events of each year are in the table, the same for every model
-    assert s3["Places with 5+ cases, 2025"].to_list() == [62, 62]
+    assert s3["Places with 10+ cases, 2025"].to_list() == [62, 62]
 
 
 def test_two_models_with_the_same_mean_gap_are_an_error():
@@ -193,7 +196,7 @@ def test_the_models_passed_forward_include_every_tie_at_the_last_place():
 
 
 def test_the_event_weighted_gap_leaves_out_a_year_without_events_or_a_score():
-    # no place with 5+ cases in 2022: that year has no weight in the weighted
+    # no place with 10+ cases in 2022: that year has no weight in the weighted
     # gap, though it stays in the mean gap
     events = {2021: 2, 2022: 0, 2023: 4, 2024: 8, 2025: 62}
     out = consistency_table(
@@ -206,10 +209,50 @@ def test_the_event_weighted_gap_leaves_out_a_year_without_events_or_a_score():
     )
     assert a[MEAN_GAP_COLUMN].item() == pytest.approx(0.225)
     # a model with no AUROC in 2025 (NaN) is weighted over the other years
-    auroc = {m: list(v) for m, v in AUROC5.items()}
+    auroc = {m: list(v) for m, v in AUROC10.items()}
     auroc["Statistical: A"][4] = float("nan")
     out = consistency_table(toy_table(auroc), POOLS, PASS_FORWARD, COMPARATORS)
     a = out.filter(pl.col("Model") == "Statistical: A")
     assert a[WEIGHTED_GAP_COLUMN].item() == pytest.approx(
         (0.3 * 4 + 0.4 * 4 + 0.1 * 8) / 16
+    )
+
+
+def test_the_event_weight_is_a_count_column_of_the_scoring_table():
+    assert EVENT_WEIGHT_COLUMN == "Places with 10+ cases"
+    assert EVENT_WEIGHT_COLUMN in count_columns()
+
+
+def test_a_year_without_a_score_for_10_cases_ranks_the_models_on_5_cases():
+    # no model has an AUROC or AUPRC for 10+ cases in 2022 (no place has that
+    # many cases): the models tie on the first two keys, so the AUROC for 5+
+    # cases orders them (a point below the AUROC for 10+ of the toy table:
+    # B 0.9, C 0.7, A 0.6 in the toy), and the year has no gap, so no weight
+    table = toy_table().with_columns(
+        [
+            pl.when(pl.col("Evaluation year") == "2022")
+            .then(None)
+            .otherwise(pl.col(column))
+            .alias(column)
+            for column in ("AUROC, 10+ (%)", "AUPRC, 10+ (%)")
+        ]
+    )
+    out = consistency_table(table, POOLS, PASS_FORWARD, COMPARATORS)
+    stat = out.filter(pl.col("Pool") == "Statistical")
+    ranks = {
+        m: stat.filter(pl.col("Model") == m)["Selection rank, 2022"].item()
+        for m in POOLS["Statistical"]
+    }
+    assert ranks == {
+        "Statistical: B": 1,
+        "Statistical: C": 2,
+        "Statistical: A": 3,
+    }
+    a = stat.filter(pl.col("Model") == "Statistical: A")
+    assert a["Gap from the best of the pool, 2022"].item() is None or np.isnan(
+        a["Gap from the best of the pool, 2022"].item()
+    )
+    # the weighted gap is over 2023-2025 (weights 4, 8, 62), as if 2022 had no events
+    assert a[WEIGHTED_GAP_COLUMN].item() == pytest.approx(
+        (0.4 * 4 + 0.1 * 8 + 0.1 * 62) / 74
     )

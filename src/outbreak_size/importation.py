@@ -3,6 +3,9 @@ The importation model: the yearly import-rate posteriors of the states and
 the probabilities of imports in counties (see analysis/08_importation_model.py).
 """
 
+import os
+import pickle
+
 import numpy as np
 import polars as pl
 from scipy import stats
@@ -26,15 +29,6 @@ STATES_WITHOUT_2025_IMPORTS = ["South Carolina"]
 # posterior) serves 2026 and every later year, so the projections of 2027 and
 # after join the importation rows of this validation year.
 IMPORT_CONDITIONING_VALIDATION_YEAR = 2026
-
-
-def scale_importation_probability(probability, scaler):
-    """
-    Probability of at least one importation after multiplying the importation
-    rate by scaler. The probability is 1 - exp(-rate), so the scaled one is
-    1 - exp(-scaler * rate) = 1 - (1 - probability) ** scaler.
-    """
-    return 1 - (1 - probability) ** scaler
 
 
 def future_importation_draws(import_df, future_base):
@@ -88,6 +82,42 @@ def future_importation_draws(import_df, future_base):
             "expected_importations_samples",
         )
     )
+
+
+def load_future_importation_draws(output_dir):
+    """
+    The importation draws of the counties of the projections, from the files
+    of script 08 and script 05 in `output_dir`: (probability, counts, fips),
+    the probability of at least one import and the expected imports as numpy
+    arrays of shape (n_draws, n_counties), and the counties' fips in their
+    order (those of projection_dataset_baseline_2027.csv).
+    """
+    future_base = pl.read_csv(
+        os.path.join(output_dir, "projection_dataset_baseline_2027.csv"),
+        schema_overrides={"fips": pl.String},
+    )
+    import_df = pl.read_csv(
+        os.path.join(output_dir, "empirical_importation_probability.csv"),
+        schema_overrides={"fips": pl.String},
+    )
+    with open(
+        os.path.join(
+            output_dir, "empirical_importation_probability_samples.pkl"
+        ),
+        "rb",
+    ) as f:
+        probability_samples = pickle.load(f)
+    with open(
+        os.path.join(output_dir, "empirical_importation_count_samples.pkl"),
+        "rb",
+    ) as f:
+        count_samples = pickle.load(f)
+    import_df = import_df.with_columns(
+        importation_probability_samples=pl.Series(probability_samples),
+        expected_importations_samples=pl.Series(count_samples),
+    )
+    probability, counts = future_importation_draws(import_df, future_base)
+    return probability, counts, future_base["fips"].to_list()
 
 
 def probability_at_least_one_import(county_alpha, beta, share):

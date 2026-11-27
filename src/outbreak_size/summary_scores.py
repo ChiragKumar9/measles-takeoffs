@@ -42,10 +42,11 @@ from outbreak_size.county_scores import (
     CONDITIONS,
     DISTRIBUTION_COLUMNS,
     OUTCOME_LEVELS,
+    LevelScores,
     ScoreBook,
     score_places,
 )
-from outbreak_size.place_scores import score_column
+from outbreak_size.place_scores import level_score_column, score_column
 
 # the kind of resample of the scores that have no level (and of those at 0+): no
 # split of the places
@@ -94,10 +95,11 @@ def level_is_scored(truth, level, outcome):
 class YearPlaces:
     """The places of one model in one year under one condition, with the values
     that score_places needs. `cluster` is the cluster of each place (an integer): its
-    state, with the states joined where an outbreak crosses their border."""
+    state, with the states joined where an outbreak crosses their border. `score`
+    is an array or a LevelScores (a score of its own for some levels)."""
 
     truth: np.ndarray
-    score: np.ndarray
+    score: np.ndarray | LevelScores
     cluster: np.ndarray
     windows: dict | None
     forecast: np.ndarray | None
@@ -108,7 +110,9 @@ class YearPlaces:
         rep = lambda a: np.repeat(a, multiplicity)  # noqa: E731
         return YearPlaces(
             rep(self.truth),
-            rep(self.score),
+            self.score.map(rep)
+            if isinstance(self.score, LevelScores)
+            else rep(self.score),
             rep(self.cluster),
             None
             if self.windows is None
@@ -327,9 +331,19 @@ def year_places(places, groups, model, condition, year):
             level: rows[window_column(level)].to_numpy()
             for level in OUTCOME_LEVELS
         }
+    score = rows[score_column(condition, model)].to_numpy()[keep]
+    # the levels at which the model has a score of its own (the event-matched
+    # score, place_scores.level_score_column): the other levels use `score`
+    by_level = {
+        level: rows[level_score_column(level, condition, model)].to_numpy()[
+            keep
+        ]
+        for level in OUTCOME_LEVELS
+        if level_score_column(level, condition, model) in rows.columns
+    }
     return YearPlaces(
         truth=truth,
-        score=rows[score_column(condition, model)].to_numpy()[keep],
+        score=LevelScores(score, by_level) if by_level else score,
         cluster=np.unique(
             rows["cluster"].to_numpy()[keep], return_inverse=True
         )[1],

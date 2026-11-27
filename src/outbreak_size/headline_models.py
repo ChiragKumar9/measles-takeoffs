@@ -29,6 +29,7 @@ from outbreak_size.model_designs import (
     trained_since,
 )
 from outbreak_size.model_selection import (
+    SELECTION_LEVEL,
     SUMMARY_LABEL,
     WEIGHTED_GAP_COLUMN,
     YEARS,
@@ -47,7 +48,7 @@ SHOWN_S1_COLUMNS = (
     "AUROC, 1+ (%)",
     "AUROC, 5+ (%)",
     "AUROC, 10+ (%)",
-    "AUPRC, 5+ (%)",
+    "AUPRC, 10+ (%)",
 )
 
 
@@ -232,14 +233,14 @@ def candidate_table(s1, s2, pool, limit=None):
     The models of `pool` ("Statistical" or "Mechanistic") with their
     event-weighted mean gap from the best of the pool over the years of the
     choice and their AUROC for
-    5+ cases in every year (S2), and the means of S1 over the same years, the
+    10+ cases in every year (S2), and the means of S1 over the same years, the
     smallest gap first (the first `limit` models if given).
     """
     means = s1.filter(
         (pl.col("Evaluation year") == SUMMARY_LABEL)
         & (pl.col("Condition") == CONDITIONS[0])
     ).select("Model", *SHOWN_S1_COLUMNS)
-    yearly = [f"AUROC, 5+ (%), {year}" for year in YEARS]
+    yearly = [f"AUROC, {SELECTION_LEVEL}+ (%), {year}" for year in YEARS]
     table = (
         s2.filter(pl.col("Pool") == pool)
         .select("Model", WEIGHTED_GAP_COLUMN, *yearly)
@@ -286,7 +287,7 @@ def format_outcome_counts(counts):
 def format_candidates(table, numbered=None):
     """
     The lines of a text table of candidate_table: the mean gap from the best of
-    the pool, the AUROC for 5+ cases of each year (S2) and the means of S1 over
+    the pool, the AUROC for 10+ cases of each year (S2) and the means of S1 over
     the years of the choice. The models of `numbered` (all by default) have
     their number in the first column, in the order of the table, and are the
     ones the user can pick by number; the others have none.
@@ -295,8 +296,8 @@ def format_candidates(table, numbered=None):
     numbered = models if numbered is None else list(numbered)
     names = [short_name(m) for m in models]
     width = max(len(name) for name in names)
-    yearly = [f"AUROC, 5+ (%), {y}" for y in YEARS]
-    s1_labels = ("AUROC 1+", "AUROC 5+", "AUROC 10+", "AUPRC 5+")
+    yearly = [f"AUROC, {SELECTION_LEVEL}+ (%), {y}" for y in YEARS]
+    s1_labels = ("AUROC 1+", "AUROC 5+", "AUROC 10+", "AUPRC 10+")
     year_width = 5 * len(YEARS) + len(YEARS) - 1
     s1_width = 10 * len(s1_labels) - 1
     header = (
@@ -307,7 +308,7 @@ def format_candidates(table, numbered=None):
     )
     caption = (
         f"{'':>2}  {'':<{width}}  {'S2':>5}  "
-        f"{'S2: AUROC 5+ of each year':^{year_width}}  "
+        f"{f'S2: AUROC {SELECTION_LEVEL}+ of each year':^{year_width}}  "
         f"{'S1 means ' + SUMMARY_LABEL:^{s1_width}}"
     )
     lines = [caption, header]
@@ -328,7 +329,7 @@ def format_candidates(table, numbered=None):
                     "AUROC, 1+ (%)",
                     "AUROC, 5+ (%)",
                     "AUROC, 10+ (%)",
-                    "AUPRC, 5+ (%)",
+                    "AUPRC, 10+ (%)",
                 )
             )
         )

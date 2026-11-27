@@ -7,6 +7,7 @@ import pytest
 
 from outbreak_size.case_assignments import (
     ARIZONA_2026_COUNTIES_WITHOUT_ROWS,
+    place_activity,
     read_case_assignments,
     shapefile_counties,
 )
@@ -323,3 +324,67 @@ def test_the_south_carolina_2025_file_has_no_upstate_and_no_arizona():
     assert set(out["state"]) == {"South Carolina"}
     assert report["dropped_unit"].sum() == 3  # the withheld "Upstate" cases
     assert out["year"].unique().to_list() == [2025]
+
+
+def test_place_activity_counts_the_cases_of_the_recent_months(tmp_path):
+    rows = [
+        A("Alabama", "Autauga", "county", "August", 2),
+        A("Alabama", "Autauga", "county", "January", 5),  # not recent
+        A("Alabama", "Autauga", "county", "October", 1),
+        A("Alabama", "Baldwin", "county", "March", 4),  # only an old month
+        A("Alabama", "Baldwin", "county", "August", -1),  # a revision
+    ]
+    activity = place_activity(write(tmp_path, rows), ["August", "October"])
+    got = {r["county"]: r["recent_cases"] for r in activity.to_dicts()}
+    assert got == {"Autauga": 3, "Baldwin": -1}
+
+
+def test_place_activity_counts_the_rows_without_a_month(tmp_path):
+    rows = [
+        A("Alabama", "Autauga", "county", None, 1),
+        A("Alabama", "Autauga", "county", "August", 2),
+        A("Alabama", "Baldwin", "county", "March", 4),
+    ]
+    activity = place_activity(write(tmp_path, rows), ["August"])
+    undated = {r["county"]: r["undated"] for r in activity.to_dicts()}
+    assert undated == {"Autauga": 1, "Baldwin": 0}
+
+
+def test_place_activity_names_and_leaves_out_places_as_the_reader_does(
+    tmp_path,
+):
+    rows = [
+        # a spelling of the vaccination data, a multi-county unit, a state row
+        # and a dropped unit
+        A("Indiana", "DeKalb", "county", "August", 1),
+        A("Utah", "Bear River", "health_district", "August", 3),
+        A("Alabama", None, "state", "August", 9),
+        A("Georgia", "Metro Atlanta", "health_district", "August", 4),
+        # not an assignment: never a case
+        (
+            "alternate_marginal",
+            "Alabama",
+            "Autauga",
+            "county",
+            "August",
+            7.0,
+            "alternate",
+        ),
+    ]
+    path = write(tmp_path, rows)
+    activity = place_activity(path, ["August"])
+    assert sorted(zip(activity["state"], activity["county"])) == [
+        ("Indiana", "Dekalb"),
+        ("Utah", "Bear River, Utah"),
+    ]
+    # the places the reader returns are the same ones
+    cases, _ = read_case_assignments(path, 2026, COUNTIES)
+    assert sorted(zip(cases["state"], cases["county"])) == sorted(
+        zip(activity["state"], activity["county"])
+    )
+
+
+def test_place_activity_refuses_an_unknown_unit(tmp_path):
+    rows = [A("Utah", "A New Unit", "health_district", "August", 1)]
+    with pytest.raises(ValueError, match="not a known unit"):
+        place_activity(write(tmp_path, rows), ["August"])

@@ -1,5 +1,4 @@
 import os
-import pickle
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -236,8 +235,8 @@ if __name__ == "__main__":
 
     # concatenate 2025 import data: the file and filters of
     # 08_importation_model.py (year typo corrected, rows with a case count, no
-    # South Carolina), so that panels a and b and the scaler below count the
-    # imports the importation model used
+    # South Carolina), so that panels a and b count the imports the importation
+    # model used
     df_2025 = pl.read_csv(
         os.path.join(data_dir, "2025CasesImports QCed clean.csv"),
         schema_overrides={"fips": pl.String},
@@ -372,25 +371,6 @@ if __name__ == "__main__":
         f"97.5th percentile national imports: {np.percentile(national_totals, 97.5)}"
     )
 
-    # the scaler conditions the imports of the projections on the level of
-    # 2025: the imports of 2025 over the expected annual imports of the
-    # posterior of the projections
-    observed_imports_2025 = df_2025["imported"].sum()
-    expected_annual_imports = count_imports["mu"].sum()
-    import_scaler_2025 = observed_imports_2025 / expected_annual_imports
-    print(
-        f"imports of 2025: {observed_imports_2025}; expected annual imports "
-        f"of the posterior: {expected_annual_imports:.3f}; scaler: "
-        f"{import_scaler_2025:.4f}"
-    )
-    with open(
-        os.path.join(
-            output_dir,
-            "import_scaler_2025.pkl",
-        ),
-        "wb",
-    ) as f:
-        pickle.dump(float(import_scaler_2025), f)
     # the probabilities below use the posterior from the years before 2021, so
     # only years from 2021 on are out-of-sample
     counties_with_known_imports = counties_with_known_imports.filter(

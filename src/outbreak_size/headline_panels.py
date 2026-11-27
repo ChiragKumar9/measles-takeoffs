@@ -2,16 +2,13 @@
 The numbers behind the validation and 2026 panels of
 analysis/figure_validation_and_risk_projections.py: the performance of the
 headline statistical model and of the mechanistic model (read from the tables of
-the scoring), the national cases of the year that the models predict when the
-imports are conditioned on an earlier year, and the bucket of every place by its
-observed cases.
+the scoring), and the bucket of every place by its observed cases.
 """
 
 import numpy as np
 import polars as pl
 
 from outbreak_size.county_scores import CONDITIONS
-from outbreak_size.importation import draw_imports, total_case_draws
 
 # the metrics of the performance panel, in the order of its x axis, and the
 # column of the scoring tables of each (the flags are of the top 20% of the
@@ -108,23 +105,6 @@ def performance_values(
                         }
                     )
     return pl.DataFrame(rows)
-
-
-def conditioned_national_totals(size, expected_imports, scaler, rng):
-    """
-    Draws of the cases of a year in all the places together, with the imports
-    conditioned on a level of imports: each place has Poisson imports with its
-    expected imports times `scaler`, and in a draw with at least one import its
-    cases are the imports and the outbreak that follows (importation.
-    total_case_draws).
-
-    size: [n_draws, n_places] outbreak size draws (cases if there is an
-    outbreak); expected_imports: [n_draws, n_places] expected imports (cases);
-    scaler: the ratio of the imports to condition on to the expected imports (no
-    unit); rng: a numpy Generator. Returns [n_draws] cases.
-    """
-    imports = draw_imports(np.asarray(expected_imports) * scaler, rng)
-    return total_case_draws(size, imports).sum(axis=1)
 
 
 def case_bucket(cases):

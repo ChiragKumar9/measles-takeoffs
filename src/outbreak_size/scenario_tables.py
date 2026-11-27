@@ -12,6 +12,8 @@ The tables are built one year at a time and the draws freed after each use,
 because they are large.
 """
 
+import math
+
 import jax.numpy as jnp
 import numpy as np
 import polars as pl
@@ -19,6 +21,19 @@ import polars as pl
 from outbreak_size.doses import additional_doses
 from outbreak_size.ranking import risk_percentile
 from outbreak_size.validation import require_same_fips
+
+
+def importation_for_year(importation_samples, importation_count_samples):
+    """
+    `year -> (probability, counts)`: the importation draws of a year, each
+    (n_draws, n_counties). `importation_samples` is either a function of the
+    year (outbreak_size.future_seeding.FutureSeeding: the seeding differs by
+    year) and `importation_count_samples` is then not used, or the two arrays
+    of the probabilities and the expected imports, the same in every year.
+    """
+    if callable(importation_samples):
+        return importation_samples
+    return lambda year: (importation_samples, importation_count_samples)
 
 
 def cases_with_importations(predictions, probability, counts):
@@ -39,11 +54,126 @@ def percent_change(intervention, baseline):
     )
 
 
+def _quantiles_by_column(samples, percents):
+    """
+    The percentiles `percents` (0 to 100) of each column of the numpy array
+    `samples` (n_draws, n_units): row i of the result is the percentile
+    percents[i] of every unit.
+
+    The same numbers as jnp.percentile(samples, p, axis=0) gives, bit for bit:
+    the linear interpolation between the two nearest order statistics, with the
+    weights and the fused multiply-add that XLA uses on the CPU. It takes the
+    two order statistics with a partition instead of sorting every column: a
+    sort of 8000 x 3137 draws took jax about 100 s on the CPU, the partition
+    about 1 s.
+    """
+    n = samples.shape[0]
+    # the position of the percentile among the n order statistics, computed in
+    # the order XLA evaluates it (p * (n - 1) first, then / 100), which gives
+    # the same weights as jax's
+    positions = [
+        np.float64(p) * np.float64(n - 1) / np.float64(100) for p in percents
+    ]
+    lows = [min(max(int(np.floor(q)), 0), n - 1) for q in positions]
+    highs = [min(max(int(np.ceil(q)), 0), n - 1) for q in positions]
+    ordered = np.partition(samples, sorted(set(lows) | set(highs)), axis=0)
+    result = np.empty((len(percents), samples.shape[1]))
+    for i, q in enumerate(positions):
+        high_weight = q - np.floor(q)
+        low_weight = np.float64(1) - high_weight
+        low_values = ordered[lows[i]].tolist()
+        high_values = ordered[highs[i]].tolist()
+        result[i] = [
+            math.fma(low, float(low_weight), high * float(high_weight))
+            for low, high in zip(low_values, high_values)
+        ]
+    return result
+
+
+def percent_averted(intervention, baseline):
+    """The percent of the baseline's cases that the intervention averts (0
+    where the baseline has no cases): positive means cases averted."""
+    return jnp.where(
+        baseline > 0, ((baseline - intervention) / baseline) * 100, 0.0
+    )
+
+
+def clamp_to_baseline(intervention, predictions, baseline, intervened):
+    """
+    The outbreak-size draws of an intervention that never exceed the
+    baseline's in an intervened county; the counties the intervention does not
+    touch are not clamped.
+
+    In every draw the cases of an intervened county are the smaller of the
+    intervention's and the baseline's: an intervention that raises the
+    vaccination coverage of a county is not allowed to raise its outbreak
+    size in a draw (the model has counties, mostly in states with a negative
+    coefficient of the susceptible fraction, where it would). The counties the
+    intervention does not touch keep the intervention's own draws, whatever
+    they are against the baseline's (the two runs only differ there by the
+    chance of the sampler). `predictions` and `baseline` are
+    (n_draws, n_counties) of the same counties; `intervened` is (n_counties,)
+    booleans. Not for remove_bans, which lowers the coverage: the clamp would
+    hide the cases it adds.
+    """
+    if intervention == "remove_bans":
+        raise ValueError(
+            "remove_bans lowers the coverage: its draws are not clamped to the baseline's"
+        )
+    return jnp.where(
+        jnp.asarray(intervened)[None, :],
+        jnp.minimum(predictions, baseline),
+        predictions,
+    )
+
+
+def intervention_draws(
+    intervention, baseline, intervention_pkg, proj_col_idx, clamp_draws=True
+):
+    """
+    The outbreak-size draws of an intervention for the counties that it and
+    the baseline both project, and which of those counties it intervenes.
+    `baseline` is the baseline's draws of those counties, `intervention_pkg`
+    what script 11 saved (predictions, fips, intervention_applied) and
+    `proj_col_idx` the columns of its counties in the order of `baseline`.
+    With `clamp_draws` the draws are clamped to the baseline's
+    (`clamp_to_baseline`); without, they are as saved.
+    """
+    columns = np.asarray(proj_col_idx)
+    predictions = intervention_pkg["predictions"][:, proj_col_idx]
+    intervened = np.asarray(
+        intervention_pkg["intervention_applied"], dtype=bool
+    )[columns]
+    if clamp_draws:
+        predictions = clamp_to_baseline(
+            intervention, predictions, baseline, intervened
+        )
+    return predictions, intervened
+
+
 def draw_summary(samples, axis=None):
     """The mean, median and 2.5% and 97.5% percentiles of the draws (along
     `axis`, the whole array if None)."""
+    mean = jnp.mean(samples, axis=axis)
+    if (
+        axis == 0
+        and samples.ndim == 2
+        and samples.dtype == np.float64
+        and not np.isnan(np.asarray(samples)).any()
+    ):
+        # (n_draws, n_units) in double precision, the case of the county
+        # tables: the percentiles by partition, not by jax's sort
+        median, lower, upper = _quantiles_by_column(
+            np.asarray(samples), [50.0, 2.5, 97.5]
+        )
+        return (
+            mean,
+            jnp.asarray(median),
+            jnp.asarray(lower),
+            jnp.asarray(upper),
+        )
     return (
-        jnp.mean(samples, axis=axis),
+        mean,
         jnp.median(samples, axis=axis),
         jnp.percentile(samples, 2.5, axis=axis),
         jnp.percentile(samples, 97.5, axis=axis),
@@ -62,11 +192,6 @@ def risk_ranks(cases, population):
 
 
 def _scenario_samples(vac_scenario, year, all_future_samples, n_counties):
-    # no scenario bounds here. They used to keep a worsening scenario at or
-    # above the baseline's draw of the first projected year (jnp.maximum, county
-    # by county) and an improving one at or below it (jnp.minimum); see
-    # SCENARIO BOUNDS at the top of analysis/figure_validation_and_risk_
-    # projections.py for the rules, why they were removed, and how to restore
     raw = all_future_samples[(vac_scenario, year)]
     if raw.shape[1] != n_counties:
         raise ValueError(
@@ -96,19 +221,23 @@ def vaccination_scenario_effects(
     all_future_samples,
     importation_samples,
     importation_count_samples,
+    import_probability_samples,
     scenario_labels,
 ):
     """
     The risk percentiles of each county in each vaccination scenario and
     year: one row per county, year and scenario, with the county's
-    importation probability and expected cases with importations (each the
-    mean, median and 95% interval over the draws) and its risk percentile by
-    cases and by incidence.
+    probability of at least one international import (the same in every year,
+    from `import_probability_samples`) and its expected cases with
+    importations under the seeding of the year (outbreak_size.future_seeding)
+    (each the mean, median and 95% interval over the draws) and its risk
+    percentile by cases and by incidence.
 
     `future_base_df` has the counties (fips, state, county and pop) in the
     order of the columns of the draws, `all_future_samples` the outbreak
-    draws by (scenario, year) and `scenario_labels` the name each scenario
-    has in the table.
+    draws by (scenario, year), `import_probability_samples` the probability
+    of an international import of each county, (n_draws, n_counties), and
+    `scenario_labels` the name each scenario has in the table.
     """
     fips_to_location = {}
     for row in future_base_df.select(
@@ -122,15 +251,9 @@ def vaccination_scenario_effects(
 
     common_fips = future_base_df["fips"].to_list()
     common_pop = jnp.array(future_base_df["pop"].to_list())
-
-    # Calculate importation probability statistics per county
-    # Shape: (n_counties,)
-    (
-        importation_prob_mean,
-        importation_prob_median,
-        importation_prob_p025,
-        importation_prob_p975,
-    ) = draw_summary(importation_samples, axis=0)
+    importation = importation_for_year(
+        importation_samples, importation_count_samples
+    )
 
     # the county columns, the same in every block
     locations = [fips_to_location[fips] for fips in common_fips]
@@ -139,6 +262,15 @@ def vaccination_scenario_effects(
         "county": [location["county"] for location in locations],
         "fips": common_fips,
     }
+    # the importation probability columns (the probability of an international
+    # import of each county: its mean, median and 95% interval over the
+    # draws), the same in every year, made once
+    (
+        importation_prob_mean,
+        importation_prob_median,
+        importation_prob_p025,
+        importation_prob_p975,
+    ) = draw_summary(import_probability_samples, axis=0)
     probability_columns = {
         "importation_probability_mean": _float_column(importation_prob_mean),
         "importation_probability_median": _float_column(
@@ -160,12 +292,11 @@ def vaccination_scenario_effects(
             raw = _scenario_samples(
                 vac_scenario, year, all_future_samples, len(common_fips)
             )
+            imp, imp_count = importation(year)
 
             # Calculate cases for this year
             # Shape: (n_samples, n_counties)
-            cases_county = cases_with_importations(
-                raw, importation_samples, importation_count_samples
-            )
+            cases_county = cases_with_importations(raw, imp, imp_count)
             # the expected cases (with importations) and their 95% interval
             # over the draws, the cases the risk percentiles are made from
             (
@@ -238,15 +369,17 @@ def state_vaccination_scenario_effects(
     all_future_samples,
     importation_samples,
     importation_count_samples,
+    import_probability_samples,
     scenario_labels,
 ):
     """
     The risk percentiles of each state in each vaccination scenario and
     year: one row per state, year and scenario, with the state's probability
-    of at least one import and expected number of counties with an import
-    (mean, median and 95% interval over the draws) and its risk percentile
-    by cases and by incidence. The inputs are those of
-    `vaccination_scenario_effects`.
+    of at least one international import and expected number of counties with
+    an import (from `import_probability_samples`, the same in every year;
+    mean, median and 95% interval over the draws) and its risk percentile
+    by cases and by incidence (under the seeding of the year). The inputs are
+    those of `vaccination_scenario_effects`.
     """
     fips_to_state = dict(zip(future_base_df["fips"], future_base_df["state"]))
 
@@ -267,11 +400,16 @@ def state_vaccination_scenario_effects(
     #   probability that no county has one, for each posterior draw
     # - the expected number of counties with an import: the sum of the county
     #   probabilities (not a probability, it can exceed 1)
+    importation = importation_for_year(
+        importation_samples, importation_count_samples
+    )
+    # the same in every year: made once
     state_importation_stats = {}
     state_expected_counties_stats = {}
     for state in unique_states:
-        col_indices = state_to_col_indices[state]
-        county_probabilities = importation_samples[:, col_indices]
+        county_probabilities = import_probability_samples[
+            :, state_to_col_indices[state]
+        ]
         state_importation_stats[state] = _float_summary(
             1 - jnp.prod(1 - county_probabilities, axis=1)
         )
@@ -290,11 +428,11 @@ def state_vaccination_scenario_effects(
                 vac_scenario, year, all_future_samples, len(common_fips)
             )
 
+            imp, imp_count = importation(year)
+
             # Calculate cases for this year at county level
             # Shape: (n_samples, n_counties)
-            cases_county = cases_with_importations(
-                raw, importation_samples, importation_count_samples
-            )
+            cases_county = cases_with_importations(raw, imp, imp_count)
 
             # Aggregate to state level for this year
             cases_state_year = {}
@@ -395,6 +533,7 @@ def county_intervention_effects(
     scenario_labels,
     intervention_labels,
     load_coverage_change,
+    clamp_draws=True,
 ):
     """
     The percent change in outbreak size of each county under each
@@ -419,8 +558,9 @@ def county_intervention_effects(
     percentage points} for every county that the intervention projects.
     """
     fips_to_idx = {f: i for i, f in enumerate(baseline_fips)}
-    imp = importation_samples
-    imp_count = importation_count_samples
+    importation = importation_for_year(
+        importation_samples, importation_count_samples
+    )
 
     fips_to_location = {}
     for row in locations.iter_rows(named=True):
@@ -503,6 +643,7 @@ def county_intervention_effects(
             del first_pkg  # Free memory
 
             for year in future_years:
+                imp, imp_count = importation(year)
                 baseline_samples = load_baseline(vac_scenario, year)
                 intervention_pkg = load_intervention(
                     intervention, vac_scenario, year
@@ -512,7 +653,16 @@ def county_intervention_effects(
                     first_fips_list,
                     f"{intervention} {vac_scenario} {year}",
                 )
-                pred = intervention_pkg["predictions"]
+                # the intervention's draws, clamped to the baseline's in the
+                # intervened counties (`clamp_to_baseline`), and which counties
+                # are intervened
+                pred, intervened = intervention_draws(
+                    intervention,
+                    baseline_samples[:, baseline_col_idx],
+                    intervention_pkg,
+                    proj_col_idx,
+                    clamp_draws,
+                )
 
                 # Calculate cases for this year
                 # Baseline: (n_samples, n_common_counties)
@@ -524,14 +674,10 @@ def county_intervention_effects(
 
                 # Intervention: (n_samples, n_common_counties)
                 i_county = cases_with_importations(
-                    pred[:, proj_col_idx],
+                    pred,
                     imp[:, baseline_col_idx],
                     imp_count[:, baseline_col_idx],
                 )
-                # NOTE: no intervention bound here (INTERVENTION BOUND in
-                # SCENARIO BOUNDS at the top of analysis/figure_validation_
-                # and_risk_projections.py): i_county used to be capped at
-                # b_county with jnp.minimum
 
                 # Free memory
                 del baseline_samples, intervention_pkg, pred
@@ -611,6 +757,8 @@ def county_intervention_effects(
                             * len(common_fips),
                             "intervention": [intervention_labels[intervention]]
                             * len(common_fips),
+                            # whether the intervention changes this county
+                            "intervened": intervened.tolist(),
                             "intervention_count_risk_percentile": _float_column(
                                 intervention_count_rank
                             ),
@@ -676,6 +824,7 @@ def state_intervention_effects(
     scenario_labels,
     intervention_labels,
     load_coverage_change,
+    clamp_draws=True,
 ):
     """
     The percent change in outbreak size of each state under each
@@ -689,8 +838,9 @@ def state_intervention_effects(
     its kindergarten cohort is the sum of those counties' cohorts.
     """
     fips_to_idx = {f: i for i, f in enumerate(baseline_fips)}
-    imp = importation_samples
-    imp_count = importation_count_samples
+    importation = importation_for_year(
+        importation_samples, importation_count_samples
+    )
 
     fips_to_state = dict(zip(locations["fips"], locations["state"]))
     fips_to_cohort = dict(
@@ -755,6 +905,7 @@ def state_intervention_effects(
             cumulative_doses_by_state = {state: 0.0 for state in unique_states}
 
             for year in future_years:
+                imp, imp_count = importation(year)
                 baseline_samples = load_baseline(vac_scenario, year)
                 intervention_pkg = load_intervention(
                     intervention, vac_scenario, year
@@ -764,7 +915,15 @@ def state_intervention_effects(
                     first_fips_list,
                     f"{intervention} {vac_scenario} {year}",
                 )
-                pred = intervention_pkg["predictions"]
+                # the intervention's draws, clamped to the baseline's in the
+                # intervened counties (`clamp_to_baseline`)
+                pred, _ = intervention_draws(
+                    intervention,
+                    baseline_samples[:, baseline_col_idx],
+                    intervention_pkg,
+                    proj_col_idx,
+                    clamp_draws,
+                )
 
                 # the doses of the cohort of this year in each county (as in
                 # county_intervention_effects: a county missing from the
@@ -795,14 +954,10 @@ def state_intervention_effects(
                     imp_count[:, baseline_col_idx],
                 )
                 i_county = cases_with_importations(
-                    pred[:, proj_col_idx],
+                    pred,
                     imp[:, baseline_col_idx],
                     imp_count[:, baseline_col_idx],
                 )
-                # NOTE: no intervention bound here (INTERVENTION BOUND in
-                # SCENARIO BOUNDS at the top of analysis/figure_validation_
-                # and_risk_projections.py): i_county used to be capped at
-                # b_county with jnp.minimum
 
                 # Free county-level data immediately
                 del baseline_samples, intervention_pkg, pred
@@ -928,8 +1083,18 @@ def state_intervention_effects(
     )
 
 
-def _nationwide_row(scenario_label, intervention_label, year, single, total):
-    return {
+AVERTED_GROUPS = (
+    "single_year_pct_averted",
+    "cumulative_pct_averted",
+    "single_year_pct_averted_touched",
+    "cumulative_pct_averted_touched",
+)
+
+
+def _nationwide_row(
+    scenario_label, intervention_label, year, single, total, averted=None
+):
+    row = {
         "vaccination_scenario": scenario_label,
         "intervention": intervention_label,
         "year": year,
@@ -942,6 +1107,15 @@ def _nationwide_row(scenario_label, intervention_label, year, single, total):
         "cumulative_cases_p025": total["p025"],
         "cumulative_cases_p975": total["p975"],
     }
+    # the percent of the baseline's cases that the intervention averts, in
+    # every county and in the counties it intervenes ("touched"), in the year
+    # and since the first year: empty for a baseline row
+    for group in AVERTED_GROUPS:
+        for statistic in ("median", "p025", "p975"):
+            row[f"{group}_{statistic}"] = (
+                None if averted is None else averted[group][statistic]
+            )
+    return row
 
 
 def nationwide_summary(
@@ -955,17 +1129,24 @@ def nationwide_summary(
     baseline_fips,
     scenario_labels,
     intervention_labels,
+    clamp_draws=True,
 ):
     """
     The nationwide cases (the sum of all counties) with every vaccination
     scenario and intervention: one row per scenario, intervention ("baseline"
     for none) and year, with the mean, median and 95% interval over the draws
-    of the cases in that year and cumulative since the first year. The inputs
-    are those of `county_intervention_effects`.
+    of the cases in that year and cumulative since the first year. The rows of
+    the interventions also have the percent of the baseline's cases that the
+    intervention averts (positive: averted; the median and 95% interval over the
+    draws), in the year and since the first year, for all the counties and for
+    the counties the intervention changes only ("touched"). All the cases
+    include the importations. The inputs are those of
+    `county_intervention_effects`.
     """
     fips_to_idx = {f: i for i, f in enumerate(baseline_fips)}
-    imp = importation_samples
-    imp_count = importation_count_samples
+    importation = importation_for_year(
+        importation_samples, importation_count_samples
+    )
 
     all_rows = []
 
@@ -976,6 +1157,7 @@ def nationwide_summary(
         cumulative_baseline_nationwide = None
 
         for year in future_years:
+            imp, imp_count = importation(year)
             baseline_samples = load_baseline(vac_scenario, year)
 
             # Calculate cases for this year across all counties
@@ -1026,6 +1208,11 @@ def nationwide_summary(
             print(f"  Processing intervention: {intervention}")
 
             cumulative_intervention_nationwide = None
+            # the baseline's cases in the counties both runs project, and the
+            # cases of both runs in the intervened counties, since the first year
+            cumulative_baseline_common = None
+            cumulative_baseline_touched = None
+            cumulative_intervention_touched = None
 
             # Get FIPS mapping from first year
             first_year = future_years[0]
@@ -1039,6 +1226,8 @@ def nationwide_summary(
             del first_pkg
 
             for year in future_years:
+                imp, imp_count = importation(year)
+                baseline_samples = load_baseline(vac_scenario, year)
                 intervention_pkg = load_intervention(
                     intervention, vac_scenario, year
                 )
@@ -1047,27 +1236,37 @@ def nationwide_summary(
                     first_fips_list,
                     f"{intervention} {vac_scenario} {year}",
                 )
-                pred = intervention_pkg["predictions"]
+                pred, intervened = intervention_draws(
+                    intervention,
+                    baseline_samples[:, baseline_col_idx],
+                    intervention_pkg,
+                    proj_col_idx,
+                    clamp_draws,
+                )
+                touched = jnp.array(np.flatnonzero(intervened))
 
-                # Calculate intervention cases
-                i_county = cases_with_importations(
-                    pred[:, proj_col_idx],
+                # Calculate the cases of both runs in the common counties
+                b_county = cases_with_importations(
+                    baseline_samples[:, baseline_col_idx],
                     imp[:, baseline_col_idx],
                     imp_count[:, baseline_col_idx],
                 )
-                # NOTE: no intervention bound here (INTERVENTION BOUND in
-                # SCENARIO BOUNDS at the top of analysis/figure_validation_
-                # and_risk_projections.py): i_county used to be capped at
-                # b_county with jnp.minimum (the baseline's cases of the
-                # county, which this function does not compute any more)
+                i_county = cases_with_importations(
+                    pred,
+                    imp[:, baseline_col_idx],
+                    imp_count[:, baseline_col_idx],
+                )
 
-                del intervention_pkg, pred
+                del baseline_samples, intervention_pkg, pred
 
-                # Sum across all counties for each sample
-                # Shape: (n_samples,)
+                # Sum across all counties (and across the intervened ones)
+                # for each sample. Shape: (n_samples,)
                 i_nationwide_total = jnp.sum(i_county, axis=1)
+                b_common_total = jnp.sum(b_county, axis=1)
+                i_touched_total = jnp.sum(i_county[:, touched], axis=1)
+                b_touched_total = jnp.sum(b_county[:, touched], axis=1)
 
-                del i_county
+                del i_county, b_county
 
                 # Calculate single-year summary statistics
                 single_year = _float_summary(i_nationwide_total)
@@ -1075,10 +1274,43 @@ def nationwide_summary(
                 # Accumulate across years
                 if cumulative_intervention_nationwide is None:
                     cumulative_intervention_nationwide = i_nationwide_total
+                    cumulative_baseline_common = b_common_total
+                    cumulative_intervention_touched = i_touched_total
+                    cumulative_baseline_touched = b_touched_total
                 else:
                     cumulative_intervention_nationwide = (
                         cumulative_intervention_nationwide + i_nationwide_total
                     )
+                    cumulative_baseline_common = (
+                        cumulative_baseline_common + b_common_total
+                    )
+                    cumulative_intervention_touched = (
+                        cumulative_intervention_touched + i_touched_total
+                    )
+                    cumulative_baseline_touched = (
+                        cumulative_baseline_touched + b_touched_total
+                    )
+
+                averted = {
+                    "single_year_pct_averted": _float_summary(
+                        percent_averted(i_nationwide_total, b_common_total)
+                    ),
+                    "cumulative_pct_averted": _float_summary(
+                        percent_averted(
+                            cumulative_intervention_nationwide,
+                            cumulative_baseline_common,
+                        )
+                    ),
+                    "single_year_pct_averted_touched": _float_summary(
+                        percent_averted(i_touched_total, b_touched_total)
+                    ),
+                    "cumulative_pct_averted_touched": _float_summary(
+                        percent_averted(
+                            cumulative_intervention_touched,
+                            cumulative_baseline_touched,
+                        )
+                    ),
+                }
 
                 # Append the results for this year
                 all_rows.append(
@@ -1088,14 +1320,17 @@ def nationwide_summary(
                         year,
                         single_year,
                         _float_summary(cumulative_intervention_nationwide),
+                        averted,
                     )
                 )
 
-                del i_nationwide_total
+                del i_nationwide_total, b_common_total
+                del i_touched_total, b_touched_total
 
-            del cumulative_intervention_nationwide
+            del cumulative_intervention_nationwide, cumulative_baseline_common
+            del cumulative_intervention_touched, cumulative_baseline_touched
 
     # Sort for easier reading
-    return pl.DataFrame(all_rows).sort(
+    return pl.DataFrame(all_rows, infer_schema_length=None).sort(
         ["vaccination_scenario", "intervention", "year"]
     )

@@ -32,3 +32,5 @@ POISSON_COLOR = "#bcbd22"
 # alone is COVERAGE_COLOR): the population size and the imports alone
 POPULATION_COLOR = "#7b4ea3"
 IMPORTS_COLOR = "#d6529b"
+# the prior-cases ranking (the discordance figure), a teal that is none of the above
+PRIOR_CASES_COLOR = "#2e9e8f"

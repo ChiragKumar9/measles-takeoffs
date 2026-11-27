@@ -199,6 +199,70 @@ def distribution_scores(draws, truth, block=PLACE_BLOCK):
     }
 
 
+class LevelScores:
+    """
+    The risk score of the places with a score of its own for some outcome
+    levels. `default` ranks the places at every level that has no score of its
+    own and for the Spearman rho (the expected cases); `by_level` maps an
+    outcome level to the score that ranks the places at that level (the
+    event-matched score: the probability of that many cases). Wherever a
+    function takes a score it takes an array (the same score at every level) or
+    a LevelScores.
+    """
+
+    def __init__(self, default, by_level=None):
+        self.default = np.asarray(default, dtype=float)
+        self.by_level = {
+            level: np.asarray(score, dtype=float)
+            for level, score in (by_level or {}).items()
+        }
+        for level, score in self.by_level.items():
+            assert score.shape == self.default.shape, (
+                f"{score.shape} scores at {level}+ for "
+                f"{self.default.shape} places"
+            )
+
+    def at(self, level):
+        """The score that ranks the places at `level`."""
+        return self.by_level.get(level, self.default)
+
+    def map(self, function):
+        """The same scores with `function` applied to each array (a copy, the
+        places repeated, a subset of the places)."""
+        return LevelScores(
+            function(self.default),
+            {level: function(score) for level, score in self.by_level.items()},
+        )
+
+
+def score_at(score, level):
+    """The score that ranks the places at `level`: `score` itself when it is an
+    array, or its score for the level when it is a LevelScores."""
+    return score.at(level) if isinstance(score, LevelScores) else score
+
+
+def default_score(score):
+    """The score of the places without a level (the Spearman rho): the array,
+    or the default of a LevelScores."""
+    return score.default if isinstance(score, LevelScores) else score
+
+
+def copy_score(score):
+    """A copy of a score (an array or a LevelScores) as float arrays: the
+    caller may reuse its variables."""
+    if isinstance(score, LevelScores):
+        return score.map(lambda a: np.array(a, dtype=float))
+    return np.array(score, dtype=float)
+
+
+def subset_score(score, keep):
+    """The score (an array or a LevelScores) of the places `keep` (a boolean
+    or an index array)."""
+    if isinstance(score, LevelScores):
+        return score.map(lambda a: a[keep])
+    return np.asarray(score)[keep]
+
+
 def outcome_scores(score, truth, level):
     """(AUROC, AUPRC) in percent of the score as a ranking of the places with
     at least `level` cases; NaN for both when every place, or none, has them
@@ -375,12 +439,13 @@ def score_places(
     for share in TOP_SHARES:
         row[flagged_column(share)] = int(np.ceil(share * len(truth)))
     for level in OUTCOME_LEVELS:
-        auroc, auprc = outcome_scores(score, truth, level)
+        level_score = score_at(score, level)
+        auroc, auprc = outcome_scores(level_score, truth, level)
         row[f"AUROC, {level}+ (%)"] = auroc
         row[f"AUPRC, {level}+ (%)"] = auprc
         for share in TOP_SHARES:
             flagged = top_share_metrics(
-                score,
+                level_score,
                 truth >= level,
                 None if windows is None else windows[level],
                 share,
@@ -391,7 +456,7 @@ def score_places(
     # the Spearman rho of the risk score, the same for every row of the table
     for level in POINT_LEVELS:
         row[point_column("Spearman rho", level)] = point_spearman(
-            score, truth, level
+            default_score(score), truth, level
         )
     if forecast is None:
         return row
@@ -451,7 +516,8 @@ class ScoreBook:
         all about the same places (the caller restricts the places of the
         outbreak condition to those that had a case). truth_*: the observed
         cases ([n_places]); score_*: the risk score of every place (for the
-        AUROC, the AUPRC, the flags and the Spearman rho); draws_*:
+        AUROC, the AUPRC, the flags and the Spearman rho), an array or a
+        LevelScores (a score of its own for some levels); draws_*:
         [n_draws, n_places] predictive draws (their mean is the forecast), or
         None for a model with only a ranking; windows_all: {outcome level:
         whether the place had that many cases in the year or in a later
@@ -481,7 +547,7 @@ class ScoreBook:
                 year,
                 condition,
                 np.array(truth),
-                np.array(score, dtype=float),
+                copy_score(score),
                 None
                 if windows is None
                 else {k: np.array(v, dtype=bool) for k, v in windows.items()},

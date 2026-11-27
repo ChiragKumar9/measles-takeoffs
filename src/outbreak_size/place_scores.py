@@ -12,6 +12,8 @@ memory; the one file made from it is that of the discordance figure
 import numpy as np
 import polars as pl
 
+from outbreak_size.county_scores import LevelScores, default_score
+
 # the columns that identify a place and say what happened in it
 PLACE_COLUMNS = [
     "year",
@@ -30,6 +32,15 @@ def score_column(condition, model):
     return f"{condition} | {model}"
 
 
+def level_score_column(level, condition, model):
+    """The name of the column with the score of `model` in `condition` that
+    ranks the places at the outcome level `level` (the event-matched score: the
+    probability of that many cases). It does not start with the name of a
+    score_column, so that the models of the table are still those of the
+    score columns."""
+    return f"Score for {level}+ | {condition} | {model}"
+
+
 def place_score_table(places_by_year, scores, conditions, other_columns):
     """
     The table of every place and year.
@@ -38,8 +49,10 @@ def place_score_table(places_by_year, scores, conditions, other_columns):
     but `year`, and `other_columns`: the covariates and the outcomes of the "any
     window" metrics), in the order they are scored};
     scores: {(model, year): (the scores of the cases of every place, the scores
-    of the outbreak cases of every place)}; conditions: the two condition labels.
-    Every model must have a score for every place of every year.
+    of the outbreak cases of every place)}; conditions: the two condition
+    labels. Every model must have a score for every place of every year. A
+    score may be a county_scores.LevelScores: its default is the score column
+    and the score of each level it has gets a level_score_column.
     """
     models = list(dict.fromkeys(model for model, _ in scores))
     years = list(places_by_year)
@@ -58,13 +71,20 @@ def place_score_table(places_by_year, scores, conditions, other_columns):
             if (model, year) not in scores:
                 raise ValueError(f"{model} has no scores in {year}")
             for condition, score in zip(conditions, scores[(model, year)]):
-                score = np.asarray(score, dtype=float)
+                by_level = (
+                    score.by_level if isinstance(score, LevelScores) else {}
+                )
+                score = np.asarray(default_score(score), dtype=float)
                 if len(score) != places.height:
                     raise ValueError(
                         f"{model} has {len(score)} scores in {year}, "
                         f"for {places.height} places"
                     )
                 columns[score_column(condition, model)] = score
+                for level, level_score in by_level.items():
+                    columns[level_score_column(level, condition, model)] = (
+                        level_score
+                    )
         parts.append(pl.DataFrame(columns))
     return pl.concat(parts)
 

@@ -7,6 +7,7 @@ import scipy as sp
 from numpyro.handlers import reparam
 
 from outbreak_size.car_noncentered import CARNonCentered
+from outbreak_size.censoring import log_nb_survival
 
 # the distributions of the outbreak size around its mean: Poisson, or a
 # negative binomial with one concentration parameter (variance = mean +
@@ -150,7 +151,11 @@ class PartialPooledPoisson:
             )
             self.fit = reparam(self.fit, config={site: car for site in sites})  # type: ignore
 
-    def fit(self, is_observed, cases=None):
+    def fit(self, is_observed, cases=None, censored=None):
+        # `censored` (a boolean per row, negative binomial likelihood only):
+        # the rows whose `cases` are only a lower bound of the outbreak size
+        # (the year is not over); their term is P(size >= cases), see
+        # outbreak_size.censoring
         baseline_rate = numpyro.sample("baseline_rate", self.baseline)
         with numpyro.plate(
             "regression_covariates", self.num_regression_covariates
@@ -343,6 +348,22 @@ class PartialPooledPoisson:
         if cases is not None:
             # (named for the Poisson it was first written for)
             poisson_log_prob = outbreak_size.log_prob(cases)
+            if censored is not None:
+                if self.likelihood != "negative_binomial":
+                    raise ValueError(
+                        "censored rows need the negative binomial likelihood"
+                    )
+                is_censored = jnp.asarray(censored, dtype=bool)
+                # (harmless inputs for the rows that are not censored, so
+                # that no NaN of an unused entry reaches the gradient)
+                survival = log_nb_survival(
+                    jnp.where(is_censored, cases, 0),
+                    jnp.where(is_censored, mu, 1.0),
+                    concentration,
+                )
+                poisson_log_prob = jnp.where(
+                    is_censored, survival, poisson_log_prob
+                )
             numpyro.factor("poisson_log_prob", poisson_log_prob * is_observed)
         elif self.likelihood == "negative_binomial":
             # a county cannot have more cases than people: the predicted

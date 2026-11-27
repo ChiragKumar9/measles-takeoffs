@@ -42,7 +42,7 @@ from outbreak_size.headline_models import (
     write_headline_models,
 )
 from outbreak_size.model_designs import select_best_statistical_model
-from outbreak_size.model_selection import SUMMARY_LABEL
+from outbreak_size.model_selection import SELECTION_LEVEL, SUMMARY_LABEL
 
 fig_dir = "figures"
 output_dir = "outputs"
@@ -104,7 +104,8 @@ if __name__ == "__main__":
         f"\nStatistical models, the smallest event-weighted mean gap from "
         f"the best of the pool over {SUMMARY_LABEL} first (the first "
         f"{LISTED} of {statistical.height}; the gap is in AUROC points for "
-        f"5+ cases, each year weighted by its places with 5+ cases):"
+        f"{SELECTION_LEVEL}+ cases, each year weighted by its places with "
+        f"{SELECTION_LEVEL}+ cases):"
     )
     listed_statistical = statistical["Model"].to_list()[:LISTED]
     print(
@@ -129,7 +130,8 @@ if __name__ == "__main__":
     print(
         f"\nThe statistical model the table ranks first: {recommended}\n"
         "(a recommendation to look at, not a choice: the scores of the "
-        "years with few places with 5+ cases move a model up or down)\n"
+        f"years with few places with {SELECTION_LEVEL}+ cases move a model up "
+        "or down)\n"
     )
 
     asked = args.statistical is None or args.mechanistic is None

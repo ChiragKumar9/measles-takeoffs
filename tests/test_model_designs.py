@@ -236,7 +236,7 @@ def s2(gaps):
 
 
 def s1(scores):
-    """An S1 with {model: (AUPRC 5+, AUROC 10+, AUPRC 10+)} of the cases including
+    """An S1 with {model: (AUPRC 10+, AUROC 5+, AUPRC 5+)} of the cases including
     imports, 2022-2025 (and a different condition that must be ignored)."""
     out = []
     for m, (a, b, c) in scores.items():
@@ -245,9 +245,9 @@ def s1(scores):
                 "Model": m,
                 "Evaluation year": SUMMARY_LABEL,
                 "Condition": CASES,
-                "AUPRC, 5+ (%)": a,
-                "AUROC, 10+ (%)": b,
-                "AUPRC, 10+ (%)": c,
+                "AUPRC, 10+ (%)": a,
+                "AUROC, 5+ (%)": b,
+                "AUPRC, 5+ (%)": c,
             }
         )
         out.append(
@@ -255,9 +255,9 @@ def s1(scores):
                 "Model": m,
                 "Evaluation year": SUMMARY_LABEL,
                 "Condition": CONDITIONS[1],
-                "AUPRC, 5+ (%)": 99.0,
-                "AUROC, 10+ (%)": 99.0,
                 "AUPRC, 10+ (%)": 99.0,
+                "AUROC, 5+ (%)": 99.0,
+                "AUPRC, 5+ (%)": 99.0,
             }
         )
     return pl.from_dicts(out)
@@ -281,12 +281,12 @@ def test_the_smallest_mean_gap_of_the_statistical_pool_is_selected():
 
 
 def test_a_tie_on_the_gap_goes_to_the_later_scores_in_order():
-    # A and B tie on the gap: B has the higher AUPRC 5+ (the first tie-break)
+    # A and B tie on the gap: B has the higher AUPRC 10+ (the first tie-break)
     design, _ = select_best_statistical_model(
         s2({A: 1.2, B: 1.2, C: 1.5}), s1(SCORES)
     )
     assert design.name == B
-    # the same AUPRC 5+: the AUROC 10+ decides, then the AUPRC 10+
+    # the same AUPRC 10+: the AUROC 5+ decides, then the AUPRC 5+
     tied = {A: (5.0, 90.0, 5.0), B: (5.0, 91.0, 1.0), C: (5.0, 90.0, 5.0)}
     assert (
         select_best_statistical_model(s2({A: 1.2, B: 1.2, C: 1.5}), s1(tied))[

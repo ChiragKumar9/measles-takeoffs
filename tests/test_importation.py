@@ -12,7 +12,6 @@ from outbreak_size.importation import (
     future_importation_draws,
     pre_year_for_validation_year,
     probability_at_least_one_import,
-    scale_importation_probability,
     total_case_draws,
 )
 
@@ -51,32 +50,6 @@ def test_total_cases_have_mean_rate_plus_chance_of_an_import_times_outbreak():
     assert total.mean() == pytest.approx(by_hand, rel=0.01)
     # no cases in the draws without an import
     assert (total == 0).mean() == pytest.approx(np.exp(-rate), abs=0.005)
-
-
-@pytest.mark.parametrize("rate", [0.001, 0.05, 0.7, 3.0])
-@pytest.mark.parametrize("scaler", [0.5, 1.0, 2.79, 10.0])
-def test_scaling_the_probability_scales_the_rate(rate, scaler):
-    probability = 1 - np.exp(-rate)
-    scaled = scale_importation_probability(probability, scaler)
-    assert scaled == pytest.approx(1 - np.exp(-scaler * rate))
-
-
-def test_scaling_by_one_changes_nothing_and_by_zero_gives_zero():
-    probability = np.array([0.0, 0.2, 0.9, 1.0])
-    assert scale_importation_probability(probability, 1.0) == pytest.approx(
-        probability
-    )
-    assert (scale_importation_probability(probability, 0.0) == 0).all()
-
-
-def test_scaled_probability_stays_in_0_1_and_grows_with_the_scaler():
-    probability = np.linspace(0, 1, 11)
-    low = scale_importation_probability(probability, 1.5)
-    high = scale_importation_probability(probability, 3.0)
-    assert ((0 <= low) & (low <= 1)).all()
-    assert (high >= low).all()
-    # the old way, probability * scaler capped at 1, overstates it
-    assert (np.minimum(probability * 3.0, 1.0) >= high - 1e-12).all()
 
 
 @pytest.mark.parametrize(

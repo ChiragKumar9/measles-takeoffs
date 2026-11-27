@@ -42,7 +42,17 @@ enable_x64()
 import jax.numpy as jnp
 import yaml
 
-from outbreak_size.county_scores import CONDITIONS, ScoreBook
+from outbreak_size.county_scores import (
+    CONDITIONS,
+    ScoreBook,
+    copy_score,
+    subset_score,
+)
+from outbreak_size.event_scores import (
+    import_count_moments,
+    mechanistic_event_scores,
+    statistical_event_scores,
+)
 from outbreak_size.flag_discordance import COVARIATES
 from outbreak_size.headline_models import (
     HEADLINE_FILE_NAME,
@@ -243,6 +253,14 @@ if __name__ == "__main__":
     expected_cases = expected_case_draws(
         samples, import_probability, expected_imports
     ).mean(axis=0)
+    # the levels of 5+ cases and more are ranked by the probability of the
+    # level (outbreak_size.event_scores)
+    cases_score, outbreak_score = statistical_event_scores(
+        samples,
+        expected_imports,
+        expected_cases,
+        np.asarray(jnp.mean(samples, axis=0)),
+    )
 
     mechanistic_file = load_samples(
         os.path.join(
@@ -269,6 +287,18 @@ if __name__ == "__main__":
     mechanistic_expected_cases = expected_case_draws(
         mechanistic_samples, import_probability, expected_imports
     ).mean(axis=0)
+    mechanistic_cases_score = mechanistic_event_scores(
+        np.asarray(
+            keep_rows(
+                mechanistic_file["mean_limited_to_population"],
+                keep,
+                "mechanistic mean limited to the population",
+            )[0],
+            dtype=float,
+        ),
+        import_count_moments(expected_imports),
+        mechanistic_expected_cases,
+    )
 
     prior_cases = prior_cases_score(
         case_history,
@@ -299,11 +329,11 @@ if __name__ == "__main__":
             draws_outbreak=None,
             forecast_all=None,
         ):
-            score_all = np.asarray(score_all)[place_mask]
-            score_outbreak = np.asarray(score_outbreak)[place_mask]
+            score_all = subset_score(score_all, place_mask)
+            score_outbreak = subset_score(score_outbreak, place_mask)
             place_scores[(name, YEAR)] = (
-                np.asarray(score_all, dtype=float),
-                np.asarray(score_outbreak, dtype=float),
+                copy_score(score_all),
+                copy_score(score_outbreak),
             )
             scores.add(
                 name,
@@ -311,7 +341,7 @@ if __name__ == "__main__":
                 true[place_mask],
                 true_outbreak[place_mask][mask_introduced],
                 score_all,
-                score_outbreak[mask_introduced],
+                subset_score(score_outbreak, mask_introduced),
                 None
                 if draws_all is None
                 else np.asarray(draws_all)[:, place_mask],
@@ -328,15 +358,15 @@ if __name__ == "__main__":
 
         add(
             model_name,
-            expected_cases,
-            jnp.mean(samples, axis=0),
+            cases_score,
+            outbreak_score,
             draws_all,
             samples,
             forecast_all=expected_cases,
         )
         add(
             headline.mechanistic,
-            mechanistic_expected_cases,
+            mechanistic_cases_score,
             mechanistic_score,
             mechanistic_draws_all,
             mechanistic_samples,

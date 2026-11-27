@@ -399,3 +399,134 @@ def test_an_effectiveness_prior_without_the_coverage_is_refused():
             iv=jnp.zeros((len(COVERAGE), 1)),
             mmr_effectiveness=dist.Uniform(0.8, 0.999),
         )
+
+
+# ---- censored rows (the outcome of a row is only a lower bound) ----
+
+
+@pytest.fixture
+def x64():
+    """The survival term needs double precision (the scripts call
+    enable_x64()); put the setting back afterwards."""
+    import jax
+
+    previous = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    yield
+    jax.config.update("jax_enable_x64", previous)
+
+
+def censoring_model(likelihood="negative_binomial", n=4):
+    return poisson.PartialPooledPoisson(
+        iv=jnp.zeros((n, 3)),
+        pool=True,
+        regression_covariates=jnp.zeros((n, 1)),
+        exposure=jnp.full(n, 1e5),
+        groups=pl.Series(["a"] * n),
+        spatial_units=pl.Series([str(i) for i in range(n)]),
+        adjacency_matrix=np.ones((n, n)) - np.eye(n),
+        group_fixed_effect=False,
+        spatial=False,
+        likelihood=likelihood,
+    )
+
+
+def trace_fit(model, **kwargs):
+    with handlers.seed(rng_seed=0), handlers.trace() as trace:
+        model.fit(**kwargs)
+    return trace
+
+
+def log_likelihood(trace):
+    """The sum over the rows of the factor of the outcomes."""
+    return float(trace["poisson_log_prob"]["fn"].log_factor.sum())
+
+
+CASES = jnp.array([3, 40, 1, 12])
+OBSERVED = jnp.array([1.0, 1.0, 1.0, 1.0])
+
+
+def test_no_censored_row_gives_the_same_density_as_before(x64):
+    model = censoring_model()
+    plain = trace_fit(model, is_observed=OBSERVED, cases=CASES)
+    none_censored = trace_fit(
+        model,
+        is_observed=OBSERVED,
+        cases=CASES,
+        censored=jnp.zeros(4, dtype=bool),
+    )
+    a, b = log_likelihood(plain), log_likelihood(none_censored)
+    assert a == b
+    mu, r = plain["mu"]["value"], plain["nb_concentration"]["value"]
+    exact = dist.NegativeBinomial2(mu, r).log_prob(CASES).sum()
+    assert a == pytest.approx(float(exact), rel=1e-12)
+
+
+def test_a_censored_row_has_the_survival_term(x64):
+    from outbreak_size.censoring import log_nb_survival
+
+    model = censoring_model()
+    censored = jnp.array([False, True, False, True])
+    got = trace_fit(
+        model, is_observed=OBSERVED, cases=CASES, censored=censored
+    )
+    mu, r = got["mu"]["value"], got["nb_concentration"]["value"]
+    pmf = dist.NegativeBinomial2(mu, r).log_prob(CASES)
+    survival = log_nb_survival(CASES, mu, r)
+    expected = jnp.where(censored, survival, pmf).sum()
+    assert log_likelihood(got) == pytest.approx(float(expected), rel=1e-12)
+    # a bound is never less likely than the exact count
+    assert float(survival[1]) >= float(pmf[1])
+
+
+def test_a_row_that_is_not_observed_adds_nothing_even_if_censored(x64):
+    model = censoring_model()
+    censored = jnp.array([True, True, False, False])
+    observed = jnp.array([0.0, 1.0, 1.0, 1.0])
+    got = trace_fit(
+        model, is_observed=observed, cases=CASES, censored=censored
+    )
+    only = trace_fit(
+        model,
+        is_observed=observed,
+        cases=CASES,
+        censored=jnp.array([False, True, False, False]),
+    )
+    # the first row is switched off, so its censoring does not matter
+    assert log_likelihood(got) == pytest.approx(
+        log_likelihood(only), rel=1e-12
+    )
+
+
+def test_censored_rows_need_the_negative_binomial(x64):
+    model = censoring_model(likelihood="poisson")
+    with pytest.raises(ValueError, match="negative binomial"):
+        trace_fit(
+            model,
+            is_observed=OBSERVED,
+            cases=CASES,
+            censored=jnp.array([True, False, False, False]),
+        )
+
+
+def test_the_gradient_is_finite_with_censored_rows_far_in_the_tail(x64):
+    import jax
+    from jax.random import PRNGKey
+    from numpyro.infer.util import initialize_model
+
+    model = censoring_model()
+    # a count of 5,000 for a mean of about 1: its survival underflows
+    cases = jnp.array([3, 5000, 1, 12])
+    info = initialize_model(
+        PRNGKey(0),
+        model.fit,
+        model_kwargs=dict(
+            is_observed=OBSERVED,
+            cases=cases,
+            censored=jnp.array([False, True, False, True]),
+        ),
+        dynamic_args=False,
+    )
+    value, grad = jax.value_and_grad(info.potential_fn)(info.param_info.z)
+    assert np.isfinite(float(value))
+    assert all(np.all(np.isfinite(np.asarray(g))) for g in grad.values())

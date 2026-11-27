@@ -560,7 +560,7 @@ def unit_of_row(district_states):
     """
     A row says whether it is a school or a school district: Washington Post by
     name (ISD or school district), Chen & Bento by state (district_states,
-    params.yml chen_bento_district_states). A state file row keeps the unit its
+    school_source_facts.CHEN_BENTO_DISTRICT_STATES). A state file row keeps the unit its
     reader gave it, or is a school. Empty for other sources.
     """
     return (
@@ -1303,7 +1303,7 @@ def county_file(df):
     of the county differ (e.g. reported and borrowed enrollment).
     unit_type is "school", "district" or "mixed" when the rows of the county
     say which they are (Washington Post: by name, ISD or school district;
-    Chen & Bento: by state, params.yml chen_bento_district_states), else
+    Chen & Bento: by state, school_source_facts.CHEN_BENTO_DISTRICT_STATES), else
     empty; n_districts counts the district rows. share_overall_rate is the share of the rows whose
     rate is the overall rate, not the MMR rate (Washington Post and state files; Chen &
     Bento's rows do not say, so the share is empty for them).
@@ -1416,18 +1416,21 @@ def county_file(df):
 # --- diagnostics -------------------------------------------------------------------------
 
 
-def enrollment_denominator_test(df):
+def enrollment_denominator_test(df, test):
     """
-    Is the enrollment the denominator of the rate? For schools of 1-200
-    students whose rate is not a whole percent, rate x enrollment should be a
-    whole number of students. A state is 'denominator' when 85% or more of its
-    schools pass, 'not_denominator' below 50%, 'ambiguous' between; states with
-    fewer than 30 testable schools are left out (their rates are whole
-    percents, or they lack enrollment).
+    Is the enrollment the denominator of the rate? For schools of 1 to
+    test["max_enrollment"] students whose rate is not a whole percent,
+    rate x enrollment should be a whole number of students, within
+    test["tolerance_students"] + test["tolerance_per_student"] x enrollment.
+    A state is 'denominator' when at least test["denominator_min_share"] of its
+    schools pass, 'not_denominator' below test["not_denominator_below_share"],
+    'ambiguous' between; states with fewer than test["min_schools"] testable
+    schools are left out (their rates are whole percents, or they lack
+    enrollment). `test` is params.yml's school_vaccination enrollment_basis_test.
     """
     tested = df.filter(
         (pl.col("enrollment") >= 1)
-        & (pl.col("enrollment") <= 200)
+        & (pl.col("enrollment") <= test["max_enrollment"])
         & pl.col("rate").is_not_null()
         & ((pl.col("rate") - pl.col("rate").round(0)).abs() > 1e-6)
     )
@@ -1435,7 +1438,8 @@ def enrollment_denominator_test(df):
     tested = tested.with_columns(
         passes=(
             (students - students.round(0)).abs()
-            < 0.02 + 0.0005 * tested["enrollment"]
+            < test["tolerance_students"]
+            + test["tolerance_per_student"] * tested["enrollment"]
         )
     )
     return (
@@ -1444,15 +1448,61 @@ def enrollment_denominator_test(df):
             schools_tested=pl.len(),
             share_whole_students=pl.col("passes").mean(),
         )
-        .filter(pl.col("schools_tested") >= 30)
+        .filter(pl.col("schools_tested") >= test["min_schools"])
         .with_columns(
-            enrollment_basis=pl.when(pl.col("share_whole_students") >= 0.85)
+            enrollment_basis=pl.when(
+                pl.col("share_whole_students") >= test["denominator_min_share"]
+            )
             .then(pl.lit("denominator"))
-            .when(pl.col("share_whole_students") < 0.5)
+            .when(
+                pl.col("share_whole_students")
+                < test["not_denominator_below_share"]
+            )
             .then(pl.lit("not_denominator"))
             .otherwise(pl.lit("ambiguous"))
         )
         .sort("source", "state")
+    )
+
+
+def enrollment_basis_settings(diagnostic):
+    """
+    The states of each enrollment basis in each source, as add_flags reads
+    them ({source: {basis: [states]}}), from the result of
+    enrollment_denominator_test. A state the test left out is not listed: its
+    basis is unknown.
+    """
+    settings: dict[str, dict[str, list[str]]] = {}
+    for source, state, basis in diagnostic.select(
+        "source", "state", "enrollment_basis"
+    ).iter_rows():
+        settings.setdefault(source, {}).setdefault(basis, []).append(state)
+    return settings
+
+
+def changed_enrollment_basis(previous, current):
+    """
+    The (source, state) pairs whose enrollment basis differs between two
+    results of enrollment_denominator_test, or that are in only one of them,
+    with the basis before and after ("unknown" for a state that is not in the
+    result). The basis decides which enrollments count as the denominator of a
+    rate, so a change is reported and not applied silently.
+    """
+    key = ["source", "state"]
+    return (
+        previous.select(*key, before=pl.col("enrollment_basis"))
+        .join(
+            current.select(*key, after=pl.col("enrollment_basis")),
+            on=key,
+            how="full",
+            coalesce=True,
+        )
+        .with_columns(
+            pl.col("before").fill_null("unknown"),
+            pl.col("after").fill_null("unknown"),
+        )
+        .filter(pl.col("before") != pl.col("after"))
+        .sort(key)
     )
 
 

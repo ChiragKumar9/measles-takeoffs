@@ -3,7 +3,6 @@ import os
 from numpyro import enable_x64
 
 enable_x64()
-import pickle
 
 import geopandas as gpd
 import jax.numpy as jnp
@@ -25,10 +24,7 @@ from sklearn.linear_model import TheilSenRegressor
 
 from outbreak_size import scenario_tables
 from outbreak_size.doses import kindergarten_cohorts
-from outbreak_size.importation import (
-    future_importation_draws,
-    scale_importation_probability,
-)
+from outbreak_size.future_seeding import load_future_seeding
 from outbreak_size.interventions import (
     build_projection_rows,
     coverage_change_fit,
@@ -54,6 +50,10 @@ with open("params.yml", "r") as f:
 GLOBALS_PRIOR_SD = params["validation_globals_prior_sd"]
 
 FUTURE_YEARS = [2027, 2028, 2029, 2030]
+# In every draw an intervened county's cases are the smaller of the intervention's
+# and the baseline's (scenario_tables.clamp_to_baseline; the counties it does not
+# touch are not clamped); False gives the draws as script 11 saved them
+CLAMP_DRAWS = True
 INTERVENTIONS = [
     # "remove_bans",
     "improve_bottom_decile_5pct",
@@ -662,41 +662,6 @@ def coverage_increase_nme_policy_change(df, fig, ax):
     return regression_df
 
 
-def load_importation_samples_future(output_dir):
-    future_base = pl.read_csv(
-        os.path.join(output_dir, "projection_dataset_baseline_2027.csv"),
-        schema_overrides={"fips": pl.String},
-    )
-
-    import_df = pl.read_csv(
-        os.path.join(output_dir, "empirical_importation_probability.csv"),
-        schema_overrides={"fips": pl.String},
-    )
-    with open(
-        os.path.join(
-            output_dir, "empirical_importation_probability_samples.pkl"
-        ),
-        "rb",
-    ) as f:
-        imp_raw = pickle.load(f)
-    with open(
-        os.path.join(output_dir, "empirical_importation_count_samples.pkl"),
-        "rb",
-    ) as f:
-        count_raw = pickle.load(f)
-
-    import_df = import_df.with_columns(
-        importation_probability_samples=pl.Series(imp_raw),
-        expected_importations_samples=pl.Series(count_raw),
-    )
-    probability, counts = future_importation_draws(import_df, future_base)
-    return (
-        jnp.array(probability),
-        jnp.array(counts),
-        future_base["fips"].to_list(),
-    )
-
-
 def plot_intervention_effects(
     interventions,
     intervention_labels,
@@ -755,8 +720,9 @@ def plot_intervention_effects(
         baseline_col_idx = jnp.array([fips_to_idx[f] for f in common_fips])
         proj_col_idx = jnp.array([proj_fips_to_idx[f] for f in common_fips])
 
-        imp = importation_samples
-        imp_count = importation_count_samples
+        importation = scenario_tables.importation_for_year(
+            importation_samples, importation_count_samples
+        )
 
         cumulative_total_by_county = None
         cumulative_baseline_by_county = None
@@ -766,22 +732,24 @@ def plot_intervention_effects(
             require_same_fips(
                 pkg["fips"], first_fips_list, f"{intervention} {year}"
             )
-            pred = pkg["predictions"]
+            imp, imp_count = importation(year)
+            # the baseline's draws and the intervention's, clamped to them in
+            # the intervened counties (the others take the baseline's)
+            baseline_draws = load_baseline(year)[:, baseline_col_idx]
+            pred, intervened = scenario_tables.intervention_draws(
+                intervention, baseline_draws, pkg, proj_col_idx, CLAMP_DRAWS
+            )
+            touched = jnp.array(np.flatnonzero(intervened))
 
             # --- Total: (n_samples, n_common_counties) ---
             b_county = (
-                load_baseline(year)[:, baseline_col_idx]
-                * imp[:, baseline_col_idx]
+                baseline_draws * imp[:, baseline_col_idx]
                 + imp_count[:, baseline_col_idx]
             )
             i_county = (
-                pred[:, proj_col_idx] * imp[:, baseline_col_idx]
+                pred * imp[:, baseline_col_idx]
                 + imp_count[:, baseline_col_idx]
             )
-            # NOTE: no intervention bound here (INTERVENTION BOUND in
-            # SCENARIO BOUNDS at the top of analysis/figure_validation_and_
-            # risk_projections.py): i_county used to be capped at b_county
-            # with jnp.minimum
 
             cumulative_baseline_by_county = (
                 b_county
@@ -821,6 +789,23 @@ def plot_intervention_effects(
                 f"{intervention} | Year {year}: "
                 f"median {med_pct:.2f}% averted "
                 f"[CrI: {p25_pct:.2f}% – {p75_pct:.2f}%]"
+            )
+
+            # the same inside the counties the intervention changes
+            touched_pct = (
+                -jnp.sum(
+                    cumulative_total_by_county[:, touched]
+                    - cumulative_baseline_by_county[:, touched],
+                    axis=1,
+                )
+                / jnp.sum(cumulative_baseline_by_county[:, touched], axis=1)
+            ) * 100
+            print(
+                f"{intervention} | Year {year}: inside the {len(touched)} "
+                f"counties it changes: median "
+                f"{float(jnp.median(touched_pct)):.2f}% averted "
+                f"[CrI: {float(jnp.percentile(touched_pct, 2.5)):.2f}% – "
+                f"{float(jnp.percentile(touched_pct, 97.5)):.2f}%]"
             )
 
             x_pos = y_idx + offsets[i_idx]
@@ -1296,6 +1281,7 @@ def create_intervention_effects_table(
         VACCINATION_SCENARIO_LABELS,
         INTERVENTION_TABLE_LABELS,
         _coverage_change_loader(output_dir),
+        clamp_draws=CLAMP_DRAWS,
     )
     results_df.write_csv(output_path)
     print(f"\nIntervention effects table saved to {output_path}")
@@ -1334,6 +1320,7 @@ def create_state_intervention_effects_table(
         VACCINATION_SCENARIO_LABELS,
         INTERVENTION_TABLE_LABELS,
         _coverage_change_loader(output_dir),
+        clamp_draws=CLAMP_DRAWS,
     )
     results_df.write_csv(output_path)
     print(f"\nState-level intervention effects table saved to {output_path}")
@@ -1370,6 +1357,7 @@ def create_nationwide_summary_table(
         baseline_fips,
         VACCINATION_SCENARIO_LABELS,
         INTERVENTION_TABLE_LABELS,
+        clamp_draws=CLAMP_DRAWS,
     )
     results_df.write_csv(output_path)
     print(f"\nNationwide summary table saved to {output_path}")
@@ -1481,20 +1469,18 @@ if __name__ == "__main__":
     # -------------------------------------------------------------------------
     # Load shared data for subplot c
     # -------------------------------------------------------------------------
-    (
-        importation_probability,
-        importation_counts,
-        baseline_fips,
-    ) = load_importation_samples_future(output_dir)
-    # conditioned on the level of 2025 once, here: every figure and table below
-    # uses these two arrays
-    with open(os.path.join(output_dir, "import_scaler_2025.pkl"), "rb") as f:
-        import_scaler_2025 = pickle.load(f)
-    importation_samples_scaled = scale_importation_probability(
-        importation_probability, import_scaler_2025
+    # the seeding of the future years (the places with cases per import, the
+    # imports of 2025 and their spread; outbreak_size.future_seeding): every
+    # figure and table below takes the importation draws of a year from it,
+    # as a function of the year
+    seeding = load_future_seeding(
+        output_dir, data_dir, params["future_seeding"], params["seed"]
     )
-    importation_count_samples_scaled = importation_counts * import_scaler_2025
-    del importation_probability, importation_counts
+    baseline_fips = seeding.fips
+    for future_year in FUTURE_YEARS:
+        print(seeding.describe(future_year))
+    importation_samples_scaled = seeding
+    importation_count_samples_scaled = None
 
     # the draws are loaded one at a time where they are used (several GB
     # together): the baseline of a scenario and year, and the draws of an

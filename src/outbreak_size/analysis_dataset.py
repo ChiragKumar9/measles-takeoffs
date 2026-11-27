@@ -394,7 +394,6 @@ def assemble_analysis_dataset(merged_df: pl.DataFrame) -> pl.DataFrame:
     # include = pl.col("cases") == 1
     # include = include | (pl.col("imported") == pl.col("cases"))
     # include = include | (pl.col("imported") < pl.col("cases"))
-    # include = include | (pl.col("cases") >= params["inclusion_threshold"])
     # merged_df = merged_df.filter(include)
 
     merged_df = merged_df.with_columns(

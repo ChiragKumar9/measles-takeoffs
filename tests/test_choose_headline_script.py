@@ -51,7 +51,7 @@ def write_tables(directory):
             WEIGHTED_GAP_COLUMN: gap,
             LARGEST_GAP_COLUMN: 2 * gap,
         }
-        row.update({f"AUROC, 5+ (%), {y}": 80.0 for y in YEARS})
+        row.update({f"AUROC, 10+ (%), {y}": 80.0 for y in YEARS})
         s2.append(row)
     pl.from_dicts(s2).write_csv(
         os.path.join(

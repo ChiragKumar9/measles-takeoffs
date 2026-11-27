@@ -3,12 +3,16 @@ The places of the flag discordance figure (figure_supplemental_flag_discordance.
 where the headline statistical model and the headline mechanistic model (chosen with
 06b_choose_headline_models.py) flag different places. Of the places with a case, the
 highest 10% of each model's score of the outbreak cases (no imports) in the year are
-flagged; the places with 5+ outbreak cases that at least one model flagged are
-written, each with its group (both, statistical only, mechanistic only), the percentile
-of each model's score among the places with a case, and its covariates in their own
-units and as percentiles among all the places of the year
-(outbreak_size.flag_discordance.discordance_places). The scores of the other places
-and the performance of the models are not saved.
+flagged (the statistical model's score is the event-matched score of 10+ outbreak
+cases, outbreak_size.event_scores: the probability of an outbreak of 10+ cases); the
+places with 10+ outbreak cases are written, each with its group (both, statistical
+only, mechanistic only, neither), the percentile of each model's score among the
+places with a case, the percentile of two baselines among them (the population of
+the place and the cases it had in the years before, the rankings of the scoring
+table; they flag no places), and its covariates in their own units and as
+percentiles among all the places of the year
+(outbreak_size.flag_discordance.discordance_places). The scores of the other
+places are not saved.
 
 Two files are written to outputs/:
 - flag_discordance_places.csv: the validation years 2022-2025, from the rolling
@@ -30,11 +34,15 @@ import numpy as np
 import polars as pl
 import yaml
 
+from outbreak_size.event_scores import statistical_outbreak_event_score
 from outbreak_size.flag_discordance import (
     COVARIATES,
+    LEVEL,
     MECHANISTIC_SCORE,
     PLACES_FILE_NAME,
     PLACES_FILE_NAME_2026,
+    POPULATION_SCORE,
+    PRIOR_CASES_SCORE,
     STATISTICAL_SCORE,
     discordance_places,
 )
@@ -45,6 +53,7 @@ from outbreak_size.headline_models import (
 from outbreak_size.mechanistic import ranking_order
 from outbreak_size.model_designs import training_years
 from outbreak_size.model_selection import BEST_MODEL_YEARS
+from outbreak_size.prior_cases import place_key, prior_cases_score
 from outbreak_size.samples_io import load_samples
 from outbreak_size.validation import (
     keep_rows,
@@ -67,12 +76,17 @@ VARIANT_SUFFIX = variant_file_suffix(
 )
 
 
-def scored_places(year, observed, import_df, headline):
+def scored_places(year, observed, import_df, headline, case_history):
     """The places of `year` with the columns discordance_places needs: the
     cases, the outbreak cases, the covariates and the score of each headline
-    model for the outbreak cases (no imports): the mean of the outbreak sizes
-    of the statistical model, and the ranking of the mechanistic model by its
-    mean, ties broken by lower coverage (as in the table script)."""
+    model for the outbreak cases (no imports): for the statistical model the
+    event-matched score of LEVEL outbreak cases (the share of its draws with
+    that many, ties by the mean of the outbreak sizes), and for the mechanistic
+    model its ranking by its mean, ties broken by lower coverage (as in the
+    table script; the probability of the level rises with its mean, so the
+    ranking is the same). The two baselines are the scores of the scoring
+    table's rankings: the population of the place, and the cases it had in the
+    years before `year` (prior_cases_score of `case_history`)."""
     places, keep, _ = validation_year_rows(
         year, output_dir, import_df, observed, params["seed"], list(COVARIATES)
     )
@@ -121,9 +135,27 @@ def scored_places(year, observed, import_df, headline):
         pl.col("cases").cast(pl.Int64),
         # the table script builds the outbreak cases with a string replace
         pl.col("cases_outbreak").cast(pl.Int64),
+        pl.col("pop").cast(pl.Float64).alias(POPULATION_SCORE),
         *COVARIATES,
     ).with_columns(
-        pl.Series(STATISTICAL_SCORE, np.asarray(samples).mean(axis=0)),
+        pl.Series(
+            PRIOR_CASES_SCORE,
+            prior_cases_score(
+                case_history,
+                places.select(
+                    place_key(
+                        pl.col("fips"), pl.col("state"), pl.col("county")
+                    ).alias("place")
+                )["place"],
+                year,
+            ),
+        ),
+        pl.Series(
+            STATISTICAL_SCORE,
+            statistical_outbreak_event_score(
+                samples, np.asarray(samples).mean(axis=0), LEVEL
+            ),
+        ),
         pl.Series(MECHANISTIC_SCORE, mechanistic_score),
     )
 
@@ -133,8 +165,8 @@ def write_places(frame, first_year, file_name, label):
     path = os.path.join(output_dir, file_name)
     flagged.write_csv(path)
     print(
-        f"wrote {path}: {flagged.height} places of {label} with 5+ outbreak "
-        f"cases that a model flagged; groups "
+        f"wrote {path}: {flagged.height} places of {label} with {LEVEL}+ "
+        f"outbreak cases; groups "
         f"{flagged['group'].value_counts().rows()}; places with no value, by "
         f"covariate: { {c: int(frame[c].null_count()) for c in COVARIATES} }"
     )
@@ -189,11 +221,34 @@ if __name__ == "__main__":
             ),
         )
 
+    def history(suffix):
+        """The cases of every county-year with a case, in every year (the
+        missing counties too), keyed like the places, as in the table scripts
+        of the scoring (the prior-cases ranking)."""
+        return pl.concat(
+            [
+                pl.read_csv(
+                    os.path.join(data_dir, f"{name}{suffix}.csv"),
+                    schema_overrides={"fips": pl.String},
+                ).select("state", "county", "fips", "year", "cases")
+                for name in ("analysis_dataset", "missing_counties")
+            ]
+        ).with_columns(
+            place=place_key(pl.col("fips"), pl.col("state"), pl.col("county"))
+        )
+
     validation_observed = observed("")
+    validation_history = history("")
     write_places(
         pl.concat(
             [
-                scored_places(year, validation_observed, import_df, headline)
+                scored_places(
+                    year,
+                    validation_observed,
+                    import_df,
+                    headline,
+                    validation_history,
+                )
                 for year in BEST_MODEL_YEARS
             ]
         ),
@@ -204,7 +259,11 @@ if __name__ == "__main__":
     if not args.no_2026:
         write_places(
             scored_places(
-                LATER_YEAR, observed("_with_2026"), import_df, headline
+                LATER_YEAR,
+                observed("_with_2026"),
+                import_df,
+                headline,
+                history("_with_2026"),
             ),
             LATER_YEAR,
             PLACES_FILE_NAME_2026,

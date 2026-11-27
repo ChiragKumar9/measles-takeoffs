@@ -78,14 +78,47 @@ def test_remove_bans_stays_within_0_and_100():
 
 
 @pytest.mark.parametrize("intervention", ["ban_top_risk_states", "improve_x"])
-def test_other_interventions_set_the_intervened_counties_to_their_base_values(
+def test_other_interventions_keep_the_better_vaccination_values_of_the_intervened_counties(
     intervention,
 ):
+    # the frozen values of 01005 and 01007 are 52 and 53 in every column; the
+    # scenario's are 3 and 4: the higher coverage is kept (the frozen one), the
+    # lower exemption rates are the scenario's, and the demographic columns
+    # are the scenario's too
     rows = build_projection_rows(
         scenario_rows(), intervention_base({"01005", "01007"}), intervention
     )
-    for col in FEATURE_COLS:
-        assert rows[col].to_list() == [1.0, 2.0, 52.0, 53.0], col
+    assert rows["estimated_mmr_cov"].to_list() == [1.0, 2.0, 52.0, 53.0]
+    for col in FEATURE_COLS[1:]:
+        assert rows[col].to_list() == [1.0, 2.0, 3.0, 4.0], col
+
+
+def test_worsening_exemptions_stay_at_their_frozen_value_in_intervened_counties():
+    # the scenario's exemption rates (60 and 70) are above the frozen ones
+    # (52 and 53): the intervened counties keep the frozen, lower rates
+    scenario = scenario_rows().with_columns(
+        nonmed_exempt_pct=pl.Series([1.0, 2.0, 60.0, 70.0]),
+        med_exempt_pct=pl.Series([1.0, 2.0, 60.0, 70.0]),
+    )
+    rows = build_projection_rows(
+        scenario, intervention_base({"01005", "01007"}), "improve_x"
+    )
+    assert rows["nonmed_exempt_pct"].to_list() == [1.0, 2.0, 52.0, 53.0]
+    assert rows["med_exempt_pct"].to_list() == [1.0, 2.0, 52.0, 53.0]
+
+
+def test_an_improving_scenario_keeps_its_higher_coverage_in_intervened_counties():
+    # frozen coverage of 01005 and 01007 is 52 and 53: the scenario's 60 passes
+    # the first but not the second; the coverage takes the higher value (the
+    # exemption rates, 3 and 4 in the scenario, the lower)
+    scenario = scenario_rows().with_columns(
+        estimated_mmr_cov=pl.Series([1.0, 2.0, 60.0, 4.0]),
+    )
+    rows = build_projection_rows(
+        scenario, intervention_base({"01005", "01007"}), "ban_top_risk_states"
+    )
+    assert rows["estimated_mmr_cov"].to_list() == [1.0, 2.0, 60.0, 53.0]
+    assert rows["nonmed_exempt_pct"].to_list() == [1.0, 2.0, 3.0, 4.0]
 
 
 def test_rows_stay_in_the_order_of_the_scenario_file():

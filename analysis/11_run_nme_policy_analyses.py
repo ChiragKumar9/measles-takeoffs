@@ -11,7 +11,7 @@ jax.config.update("jax_compilation_cache_dir", "/tmp/jax_cache")
 
 import polars as pl
 import yaml
-from jax.random import PRNGKey
+from jax.random import PRNGKey, fold_in
 from numpyro import enable_x64, set_host_device_count
 from numpyro.infer import Predictive
 
@@ -237,16 +237,12 @@ if __name__ == "__main__":
                     non_centered_car=fitted_non_centered,
                 )
 
-                # Predictive only — no MCMC refitting. The same key as the
-                # baseline projections of 07, on rows in the same order, so
-                # the Poisson draws of a county are mostly shared between the
-                # baseline and the intervention. They are not exactly paired:
-                # JAX's Poisson sampler for large means loops until its
-                # slowest element accepts, so changing the means of the
-                # intervened counties can redraw some other counties as well
+                # Predictive only — no MCMC refitting. The same key (of the
+                # year) as the baseline projections of 07, on rows in the same
+                # order, and a different key for each year
                 predictive = Predictive(model.fit, posterior_samples)
                 pred_samples = predictive(
-                    PRNGKey(params["seed"]),
+                    fold_in(PRNGKey(params["seed"]), future_year),
                     is_observed=combined["in_train"].to_jax(),
                     cases=None,
                 )

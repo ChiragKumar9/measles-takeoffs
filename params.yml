@@ -1,10 +1,18 @@
-inclusion_threshold: 3
 seed: 108
+# The national count of measles cases of 2026 that panel b of the validation figure shows as the observed
+# number: the year-end total as the user gave it on 2026-11-26 (a CDC-based count, not verified here). The
+# case file's 3,518 cases to September are the place-level data of the other panels.
+national_cases_2026: 6039
 # SD of the Normal(0, sd) priors on the global coefficients and the baseline.
-# validation: rolling validation, risk projections and policy analyses (06, 07, 09, 11, table, figures)
+# validation: rolling validation, risk projections and policy analyses (06, 07, 09, 11, table, figures);
+#   10, as the inferential fits; sd 1 is the sensitivity (--sd 1 of 06 and 07, and prior_sd_comparison)
 # inferential: the inferential fits (02, 03); 10 is the model-class default
-validation_globals_prior_sd: 1
+validation_globals_prior_sd: 10
 inferential_globals_prior_sd: 10
+# The globals prior sds whose projected future cases table_future_cases_by_prior_sd.py
+# puts side by side: the validation sd above and the other one (script 07 is run once
+# for each, uv run analysis/07_risk_projections.py --sd N)
+prior_sd_comparison: [1, 10]
 # Scale of the HalfNormal priors of the two spatial scales (the CAR field and the independent
 # county effects), the same for every fit (02, 03, 06, 07; 11 only predicts from the draws of 07)
 spatial_sigma_prior_scale: 1
@@ -13,6 +21,16 @@ spatial_sigma_prior_scale: 1
 # inferential: 02, 03; validation: 06, 07, 11 and what is built on them
 inferential_likelihood: negative_binomial
 validation_likelihood: negative_binomial
+# The part year: the outbreak year whose case file stops before the year ends.
+# Script 07 reads a place's count of that year as a lower bound of its final
+# outbreak size (the place may still be having cases) if it had a case in
+# `part_year_recent_months` of the file `part_year_case_file` (in data/), or if
+# the file cannot tell (the place is not in it, or has a case without a month);
+# a place of the file with no case in those months is taken as finished, and
+# its count is exact (outbreak_size.censoring)
+part_year: 2026
+part_year_case_file: measles_2026_case_assignments.csv
+part_year_recent_months: [August, September, October]
 # Sample the spatial (CAR) term through white noise ("non-centred"): exactly the
 # same model and priors, but the spatial correlation mixes much better (see
 # src/outbreak_size/car_noncentered.py). Each fit takes several times longer, so it
@@ -64,42 +82,18 @@ qc_exclusions:
   # 13 children enrolled in 2024-25 (about 377 in 2023-24): a partial
   # submission, with 30.8% non-medical exemptions and 69.2% MMR coverage
   - {state: Virginia, county: Warren, year: 2024}
-# School-level vaccination files (analysis/assemble_school_vaccination.py;
-# the rules are explained in src/outbreak_size/school_vaccination.py).
+# School-level vaccination files (analysis/assemble_school_vaccination.py).
+# The steps, in this order, and their rules are described in
+# src/outbreak_size/school_vaccination.py; what is known about each state's files
+# (which files hold districts, which cover all grades, whether the enrollment is
+# the denominator of the rate) is in src/outbreak_size/school_source_facts.py.
 # Sources: Chen & Bento (PMID 42613442; per-state school files, many years, no
 # school names or types) and the Washington Post file (one school year per
 # state, with names, types and exemption rates). Rates are percentages (0-100).
+# Each group below says whether its rules DROP records, FLAG them (nothing is
+# removed) or choose between sources.
 school_vaccination:
-  # The source of each state and school year: the Washington Post, else Chen &
-  # Bento, else the state files. The Washington Post year of a state is used
-  # only if the file has at least this share of the rated schools Chen & Bento
-  # has there (a partial file does not replace a complete one: Illinois 55%,
-  # Minnesota 64%, Iowa 83%, Louisiana 88% of Chen & Bento's schools; the
-  # other states are at 91% or more).
-  wapo_min_share_of_chen_bento: 0.9
-  # Grade scope, reviewed by hand: the Washington Post names of the first group
-  # include high, middle and intermediate schools; the enrollment of the second
-  # group is that of all grades (a school's enrollment is not the kindergarten
-  # class).
-  secondary_included_states: [IA, HI, VT, NY]
-  all_grade_enrollment_states: [IL, IA]
-  # The Chen & Bento "school" file of these states holds school districts: Texas
-  # has about 1,730 rows a year (a school count would be about 9,000), and in 106
-  # of 108 comparable counties its rates equal the Washington Post district rows.
-  # The other Chen & Bento states are taken as schools (the release's level
-  # column says "school"; its school counts match the Washington Post's).
-  chen_bento_district_states: [TX]
-  # Is the enrollment the denominator of the rate (rate x enrollment is a whole
-  # number of students)? From enrollment_basis_diagnostic.csv; states not listed
-  # are unknown (rates in whole percents, or too few schools to tell).
-  enrollment_basis:
-    washington_post:
-      denominator: [DC, HI, IA, IL, ME, MI, MN, ND, OH, PA, UT, VA, WA]
-      not_denominator: [IN]
-    chen_bento:
-      denominator: [AZ, CO, HI, IA, IL, ME, MI, MN, NC, OH, PA, SC, TN, VA, WA]
-      ambiguous: [DC, MD]
-      not_denominator: [AR, CT, ID, IN, KY, LA, MA, ND, NM, NV, OK, OR, TX]
+  # Step 2, place checks (DROP records)
   # Coordinates must lie in the United States (without Alaska's far north)
   us_bounds: {lon: [-180, -60], lat: [15, 75]}
   # A school further than this from its own state (in km) is dropped; a school
@@ -107,32 +101,79 @@ school_vaccination:
   max_km_from_state: 20
   # A school further than this from the county its Washington Post label names
   max_km_from_label_county: 20
-  # Same school in the two files: the nearest school within this distance (m),
-  # the only candidate in both directions
+
+  # Step 3, fallback points (DROP records)
+  # A coordinate with more than this many records, which are at least this
+  # share of the records of their county and school year, is a fallback point
+  # (a placeholder, not the schools' place): its records are dropped
+  fallback_point_min_schools: 15
+  fallback_point_min_share: 0.5
+
+  # Step 6, copied years (FLAG)
+  # A year is a copy of the year before if at least this share of the schools
+  # below 100% in both years has the same rate, among at least this many schools
+  copied_year_unchanged_share: 0.99
+  copied_year_min_schools: 30
+
+  # Step 7, source selection (CHOOSE the source of each state and school year)
+  # The source of each state and school year: the Washington Post, else Chen &
+  # Bento, else the state files. The Washington Post year of a state is used
+  # only if the file has at least this share of the rated schools Chen & Bento
+  # has there (a partial file does not replace a complete one; the states under
+  # it are listed in school_source_facts.py)
+  wapo_min_share_of_chen_bento: 0.9
+  # The same school in the two files (a Washington Post school takes the
+  # enrollment and the type of its Chen & Bento school): the nearest school
+  # within this distance (m), the only candidate in both directions, with rates
+  # this close (points); Chen & Bento rounds rates to one decimal
   match_radius_m: 100
+  rate_tolerance_points: 0.1
+
+  # Step 8, flags (FLAG only)
+  # A rate (percent) below this with known enrollment is flagged below_placeholder_rate
+  # (a Chen & Bento rate of exactly 0 with unknown enrollment is missing)
+  placeholder_rate_below: 10
+  # Flags for low rates
+  low_rate:
+    below: 50
+    below_min_enrollment: 50
+    far_below_median_points: 50
+    far_below_median_min_enrollment: 30
+  # Enrollment basis: is the enrollment the denominator of the rate? It is
+  # measured from the data on every run. For the schools of 1 to max_enrollment
+  # students whose rate is not a whole percent, rate x enrollment should be a
+  # whole number of students, within tolerance_students +
+  # tolerance_per_student x enrollment. A state is "denominator" if at least
+  # denominator_min_share of its schools pass, "not_denominator" if less than
+  # not_denominator_below_share do, and "ambiguous" between; a state with fewer
+  # than min_schools testable schools is left out (its basis is unknown)
+  enrollment_basis_test:
+    max_enrollment: 200
+    tolerance_students: 0.02
+    tolerance_per_student: 0.0005
+    min_schools: 30
+    denominator_min_share: 0.85
+    not_denominator_below_share: 0.5
+
+  # Step 9, the county MMR QC flag of the county files (FLAG)
   # County-years whose mean school rate is further than this (percentage
   # points) from the county MMR of the same school year (estimated_mmr_cov of
   # processed_vaccinations_data.csv) are flagged qc_gap_ok = false in the
   # county files; an imputed county MMR leaves the flag empty (inconclusive).
   # This is the rule of panel d of the county-level outbreak figure.
   school_mean_qc_max_gap_pp: 10
-  # Chen & Bento rounds rates to one decimal; rates this close (points) are equal
-  rate_tolerance_points: 0.1
-  # A rate (percent) below this with known enrollment is flagged below_placeholder_rate
-  # (a Chen & Bento rate of exactly 0 with unknown enrollment is missing)
-  placeholder_rate_below: 10
-  # A coordinate with more than this many records, which are at least this
-  # share of the records of their county and school year, is a fallback point
-  # (a placeholder, not the schools' place): its records are dropped
-  fallback_point_min_schools: 15
-  fallback_point_min_share: 0.5
-  # A year is a copy of the year before if at least this share of the schools
-  # below 100% in both years has the same rate, among at least this many schools
-  copied_year_unchanged_share: 0.99
-  copied_year_min_schools: 30
-  # Flags for low rates (flags only, nothing is removed)
-  low_rate:
-    below: 50
-    below_min_enrollment: 50
-    far_below_median_points: 50
-    far_below_median_min_enrollment: 30
+
+# The seeding of the future projections (outbreak_size.future_seeding). The importation model gives
+# each county the probability of an import for the imports through 2025; the places with cases
+# per import (rho: 0.9 in the model, about 1 until 2024, 1.9 in 2025) and the imports of the
+# future years are not known. rho of a future year is the straight line of the years
+# `rho_fit_years` (figure_supplemental_counties_per_import.py shows it), the imports are those
+# of `imports_year` (2025, the total of script 08's state-level imports) as the median, with the
+# year-to-year spread of the imports since 2012 (the COVID years left out) when `imports_spread`
+# is true: every year has its own level of the imports in each posterior draw, independent of the
+# other years. rho is the trend of its line, never below `rho_floor`.
+future_seeding:
+  rho_fit_years: [2021, 2022, 2023, 2024, 2025]
+  imports_year: 2025
+  rho_floor: 0.3
+  imports_spread: true

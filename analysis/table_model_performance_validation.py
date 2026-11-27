@@ -23,6 +23,11 @@ metrics). The models:
   from 2011 up to the year before, see outbreak_size.prior_cases);
 - the import model alone, which predicts the imported cases and no outbreak.
 
+The places are ranked at the levels of 5+, 10+ and 20+ cases by the model's
+probability of that many cases (the event-matched scores, see
+outbreak_size.event_scores), at 1+ and 0+ and for the Spearman rho by the
+expected cases; a model without draws keeps the expected cases.
+
 Run it as `uv run analysis/table_model_performance_validation.py`, with
 `--likelihood poisson` and `--covariate-scale raw` to score the fits of
 another variant of 06_rolling_validation.py: the names of the files then end
@@ -44,9 +49,9 @@ figures/:
   against the yearly scores, and 1000
   bootstrap replicates take about 2 to 3 hours (`--replicates` for fewer);
 - supplemental_data_s2_model_consistency_across_years.csv: how close each
-  model is to the best model of its pool in every year, and its mean gap over
-  2022-2025 (the years the headline model is chosen on), also with each year
-  weighted by its places with 5+ cases.
+  model is to the best model of its pool in every year (in the AUROC for 10+
+  cases), and its mean gap over 2022-2025 (the years the headline model is
+  chosen on), also with each year weighted by its places with 10+ cases.
 """
 
 import argparse
@@ -66,7 +71,18 @@ import jax.numpy as jnp
 import yaml
 from tqdm.auto import tqdm
 
-from outbreak_size.county_scores import CONDITIONS, ScoreBook, count_columns
+from outbreak_size.county_scores import (
+    CONDITIONS,
+    ScoreBook,
+    copy_score,
+    count_columns,
+    subset_score,
+)
+from outbreak_size.event_scores import (
+    import_count_moments,
+    mechanistic_event_scores,
+    statistical_event_scores,
+)
 from outbreak_size.flag_discordance import COVARIATES
 from outbreak_size.importation import expected_case_draws, total_case_draws
 from outbreak_size.mechanistic import ranking_order
@@ -316,6 +332,9 @@ if __name__ == "__main__":
     # scoring (see outbreak_size.county_scores)
     scores = ScoreBook()
     place_scores = {}
+    # the importation moments of each validation year that the probability of a
+    # level of the mechanistic models needs (outbreak_size.event_scores)
+    import_moments = {}
 
     for start_year in tqdm(START_YEARS, desc="Training year variants"):
         for idx, validation_year in enumerate(
@@ -350,8 +369,8 @@ if __name__ == "__main__":
                 # scores of all the places, before the places with a case are
                 # kept)
                 place_scores[(model_name, validation_year)] = (
-                    np.asarray(score_all, dtype=float),
-                    np.asarray(score_outbreak, dtype=float),
+                    copy_score(score_all),
+                    copy_score(score_outbreak),
                 )
                 scores.add(
                     model_name,
@@ -359,7 +378,7 @@ if __name__ == "__main__":
                     true,
                     true_outbreak[introduced],
                     score_all,
-                    np.asarray(score_outbreak)[introduced],
+                    subset_score(score_outbreak, introduced),
                     draws_all,
                     None
                     if draws_outbreak is None
@@ -395,12 +414,21 @@ if __name__ == "__main__":
                     all_import_probability[idx],
                     all_expected_imports[idx],
                 ).mean(axis=0)
+                expected_outbreak = np.asarray(jnp.mean(samples, axis=0))
+                # the levels of 5+ cases and more are ranked by the
+                # probability of the level (outbreak_size.event_scores)
+                cases_score, outbreak_score = statistical_event_scores(
+                    samples,
+                    all_expected_imports[idx],
+                    expected,
+                    expected_outbreak,
+                )
                 add_scores(
                     statistical_model_name(
                         model_variant, car, pool, start_year
                     ),
-                    expected,
-                    jnp.mean(samples, axis=0),
+                    cases_score,
+                    outbreak_score,
                     draws_all,
                     samples,
                     forecast_all=expected,
@@ -449,9 +477,26 @@ if __name__ == "__main__":
             expected = expected_case_draws(
                 samples, all_import_probability[idx], all_expected_imports[idx]
             ).mean(axis=0)
+            # the mean of the Poisson outbreak size of each place, limited to
+            # the population: the cases including imports are ranked at the
+            # levels of 5+ cases and more by the probability of the level,
+            # which is exact for a Poisson (outbreak_size.event_scores)
+            mechanistic_mean_limited = keep_rows(
+                mechanistic_file["mean_limited_to_population"],
+                row_keep[idx],
+                "validation mean limited to the population",
+            )[0]
+            if idx not in import_moments:
+                import_moments[idx] = import_count_moments(
+                    all_expected_imports[idx]
+                )
             add_scores(
                 "Mechanistic: MMR coverage" + trained_since(start_year),
-                expected,
+                mechanistic_event_scores(
+                    np.asarray(mechanistic_mean_limited, dtype=float),
+                    import_moments[idx],
+                    expected,
+                ),
                 local_ranking_score,
                 draws_all,
                 samples,
@@ -468,11 +513,6 @@ if __name__ == "__main__":
             # the chains is limited to the population of the place. The
             # imports are the same simulated imports as for every other model
             # of the year
-            mechanistic_mean_limited = keep_rows(
-                mechanistic_file["mean_limited_to_population"],
-                row_keep[idx],
-                "validation mean limited to the population",
-            )[0]
             chains_rng = np.random.default_rng(
                 [params["seed"], validation_year, 2]
             )

@@ -17,6 +17,7 @@ from outbreak_size.coverage_effect import (
     effect_label,
     percent_change_per_pp,
 )
+from outbreak_size.data_share_panel import PERIODS, plot_data_share
 from outbreak_size.model_colors import EARLIER_PERIOD_COLOR, LATER_PERIOD_COLOR
 from outbreak_size.msr import spearman_msr_blocked
 from outbreak_size.samples_io import load_samples
@@ -599,6 +600,32 @@ def plot_car_effect_correlation_simple(samples, fig, ax):
     return fig, ax
 
 
+# the kinds of county-year of panel a (the first is the solid stack): the values
+# that were observed, those with the exemptions imputed and those with the MMR
+# coverage imputed (the imputation_source of the imputed data set)
+SHARE_KINDS = ["Observed", "Exemptions imputed", "MMR coverage imputed"]
+SHARE_HATCH = {
+    SHARE_KINDS[0]: None,
+    SHARE_KINDS[1]: "..",
+    SHARE_KINDS[2]: "///",
+}
+
+
+def data_share_rows(df):
+    """Every county-year of the imputed data set with its period and its kind
+    (panel a)."""
+    return df.with_columns(
+        period=pl.when(pl.col("year") >= 2021)
+        .then(pl.lit(PERIODS[1]))
+        .otherwise(pl.lit(PERIODS[0])),
+        kind=pl.when(pl.col("imputation_source").is_null())
+        .then(pl.lit(SHARE_KINDS[0]))
+        .when(pl.col("imputation_source").str.contains("mmr:"))
+        .then(pl.lit(SHARE_KINDS[2]))
+        .otherwise(pl.lit(SHARE_KINDS[1])),
+    )
+
+
 if __name__ == "__main__":
     if not os.path.exists(
         os.path.join(data_dir, "analysis_dataset_imputed.csv")
@@ -650,15 +677,34 @@ if __name__ == "__main__":
         )
     )
 
-    # Create figure with 1 row, 3 columns
-    fig, ax = setup_plot(1, 3)  # type: ignore
+    # Create figure with 2 rows, 2 columns
+    fig, ax = setup_plot(2, 2)  # type: ignore
 
-    # Panel a: Coverage distribution violin plot
-    ax[0].text(  # type: ignore
+    # Panel a: the share of the county-years and of the cases of each period
+    # that are observed or imputed
+    ax[0, 0].text(  # type: ignore
         -0.25,
         1.08,
         "a",
-        transform=ax[0].transAxes,  # type: ignore
+        transform=ax[0, 0].transAxes,  # type: ignore
+        fontsize=24,
+        fontweight="bold",
+        va="top",
+        ha="right",
+    )
+    plot_data_share(
+        ax[0, 0],  # type: ignore
+        data_share_rows(df_imputed),
+        SHARE_KINDS,
+        SHARE_HATCH,
+    )
+
+    # Panel b: Coverage distribution violin plot
+    ax[0, 1].text(  # type: ignore
+        -0.25,
+        1.08,
+        "b",
+        transform=ax[0, 1].transAxes,  # type: ignore
         fontsize=24,
         fontweight="bold",
         va="top",
@@ -668,18 +714,18 @@ if __name__ == "__main__":
         df_imputed,
         95,
         fig,
-        ax[0],  # type: ignore
+        ax[0, 1],  # type: ignore
         vaccination_metric="estimated_mmr_cov",
         adjacency_matrix_pre=adjacency_matrix_observed_pre,
         adjacency_matrix_post=adjacency_matrix_observed_post,
     )
 
-    # Panel b: Coverage effects from models
-    ax[1].text(  # type: ignore
+    # Panel c: Coverage effects from models
+    ax[1, 0].text(  # type: ignore
         -0.25,
         1.08,
-        "b",
-        transform=ax[1].transAxes,  # type: ignore
+        "c",
+        transform=ax[1, 0].transAxes,  # type: ignore
         fontsize=24,
         fontweight="bold",
         va="top",
@@ -694,17 +740,17 @@ if __name__ == "__main__":
     plot_coverage_various_models(
         df_imputed,
         fig,
-        ax[1],  # type: ignore
+        ax[1, 0],  # type: ignore
         year_buckets=year_buckets,
         model_name="All covariates",
     )
 
-    # Panel c: Spatial correlation posterior (post-COVID period)
-    ax[2].text(  # type: ignore
+    # Panel d: Spatial correlation posterior (post-COVID period)
+    ax[1, 1].text(  # type: ignore
         -0.25,
         1.08,
-        "c",
-        transform=ax[2].transAxes,  # type: ignore
+        "d",
+        transform=ax[1, 1].transAxes,  # type: ignore
         fontsize=24,
         fontweight="bold",
         va="top",
@@ -714,7 +760,7 @@ if __name__ == "__main__":
     plot_car_effect_correlation_simple(
         posterior_samples_post_imputed,
         fig,
-        ax[2],  # type: ignore
+        ax[1, 1],  # type: ignore
     )
 
     fig.tight_layout()

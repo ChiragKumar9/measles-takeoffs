@@ -27,6 +27,9 @@ FEATURE_COLS = [
     "log_income",
 ]
 
+# the vaccination variables of FEATURE_COLS: the ones an intervention changes
+VACCINATION_COLS = FEATURE_COLS[:3]
+
 # the states with a ban on nonmedical exemptions, and the year of the ban: the
 # interventions remove these bans (or extend them to more states), and the
 # vaccination scenarios never bring exemptions back in these states
@@ -53,9 +56,13 @@ def build_projection_rows(
       - remove_bans: the scenario's projected values plus the delta that
         reverts the county to its pre-ban starting point, so the county
         evolves forward from there
-      - all other interventions: the values of the intervention base (the
-        county's values after the intervention, from the latest observed
-        school year, 2025-26), kept unchanged in every projection year
+      - all other interventions: the vaccination variables of the
+        intervention base (the baseline scenario's rows of 2027 with the
+        intervention applied, see analysis/10_nme_policy_scenarios.py) are
+        kept in every projection year unless the scenario is more protective
+        that year: the county has the higher of the two coverages and the
+        lower of the two nonmedical and of the two medical exemption rates.
+        The demographic columns are the scenario's
     """
     applied = intervention_base.filter(pl.col("intervention_applied"))
     is_intervened = pl.col("fips").is_in(applied["fips"].to_list())
@@ -83,21 +90,30 @@ def build_projection_rows(
             .drop("mmr_cov_delta", "nme_delta")
         )
     else:
-        frozen = applied.select("fips", *FEATURE_COLS).rename(
-            {col: f"{col}_frozen" for col in FEATURE_COLS}
+        frozen = applied.select("fips", *VACCINATION_COLS).rename(
+            {col: f"{col}_frozen" for col in VACCINATION_COLS}
         )
+        # in an intervened county each vaccination variable takes the more
+        # protective of its frozen value and the scenario's value of the year:
+        # the higher coverage, the lower exemption rates (the demographic
+        # columns are the scenario's)
+        better = {
+            "estimated_mmr_cov": pl.max_horizontal,
+            "nonmed_exempt_pct": pl.min_horizontal,
+            "med_exempt_pct": pl.min_horizontal,
+        }
         rows = (
             vax_df.join(frozen, on="fips", how="left", maintain_order="left")
             .with_columns(
                 [
                     pl.when(is_intervened)
-                    .then(pl.col(f"{col}_frozen"))
+                    .then(better[col](pl.col(f"{col}_frozen"), pl.col(col)))
                     .otherwise(pl.col(col))
                     .alias(col)
-                    for col in FEATURE_COLS
+                    for col in VACCINATION_COLS
                 ]
             )
-            .drop([f"{col}_frozen" for col in FEATURE_COLS])
+            .drop([f"{col}_frozen" for col in VACCINATION_COLS])
         )
     return rows.with_columns(intervention_applied=is_intervened)
 

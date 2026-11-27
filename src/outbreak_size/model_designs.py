@@ -51,7 +51,7 @@ SET_COLUMNS = {
 # S2 ranks the models by their event-weighted mean gap from the best of the
 # pool; models tied on it are ordered by these scores of the cases including imports, averaged
 # over 2022-2025 (S1), the first one first, higher first
-TIE_BREAKS = ("AUPRC, 5+ (%)", "AUROC, 10+ (%)", "AUPRC, 10+ (%)")
+TIE_BREAKS = ("AUPRC, 10+ (%)", "AUROC, 5+ (%)", "AUPRC, 5+ (%)")
 GAP_COLUMN = WEIGHTED_GAP_COLUMN
 CANDIDATES_SHOWN = 3
 
@@ -155,7 +155,7 @@ def select_best_statistical_model(s3, s1):
     """
     The design that the S2 table (model_consistency_across_years) ranks first
     among the statistical models: the smallest event-weighted mean gap from
-    the best of the pool in the AUROC for 5+ cases, ties (the same rounded gap) broken by
+    the best of the pool in the AUROC for 10+ cases, ties (the same rounded gap) broken by
     TIE_BREAKS on the S1 means. Returns the design and the first
     CANDIDATES_SHOWN models of the ranking with their gaps (the models near the top are
     often within a tenth of a point).

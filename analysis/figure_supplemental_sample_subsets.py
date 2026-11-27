@@ -1,14 +1,18 @@
 """
 Supplemental figure: the panels of the imputed-data figure
-(figure_supplemental_imputed_inferential_analyses.py: a, the coverage by
-outbreak size; b, the coverage effect; c, the spatial correlation) for the
-fits of 02 on subsets of the county-years of analysis_dataset.csv, one row per
-subset: the county-years with a recorded number of imports, and those whose
-coverage is the MMR coverage (not the all-vaccine coverage). The fits are All
-covariates.
+(figure_supplemental_imputed_inferential_analyses.py: b, the coverage by
+outbreak size; c, the coverage effect; d, the spatial correlation) for the
+fits of 02 on subsets of the county-years of analysis_dataset.csv, one figure
+per subset: the county-years with a recorded number of imports
+(figure_supplemental_sample_subsets_known_imports), and those whose coverage is
+the MMR coverage, not the all-vaccine coverage
+(figure_supplemental_sample_subsets_mmr_coverage_only). The fits are All
+covariates. Panel a is new: the share of the county-years and of the cases of
+each period that are in the subset (outbreak_size.data_share_panel).
 
 The % change per 1pp of b is averaged over all the county-years of
-analysis_dataset.csv, as in the main figure, so that the rows are comparable.
+analysis_dataset.csv, as in the main figure, so that the figures are
+comparable.
 """
 
 import importlib.util
@@ -21,6 +25,7 @@ enable_x64()
 import polars as pl
 
 from outbreak_size import adjacency
+from outbreak_size.data_share_panel import PERIODS, plot_data_share
 from outbreak_size.samples_io import load_samples
 
 root = os.path.dirname(os.path.dirname(__file__))
@@ -43,7 +48,7 @@ YEAR_BUCKETS = [
     [2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020],
     [2021, 2022, 2023, 2024, 2025],
 ]
-# (the tag of the files of 02, the label of the row, the rows of the subset),
+# (the tag of the files of 02, the label of the figure, the rows of the subset),
 # as defined by SAMPLE_SUBSETS in 02_fit_hierarchical_poisson.py
 SUBSETS = {
     "imports_known": ("Known imports", pl.col("imports_known")),
@@ -53,6 +58,33 @@ SUBSETS = {
     ),
 }
 FIT = "samples_partial_pooled_poisson_state_fixed_effect=True_pool=True_five_year=False_CAR=True_All covariates_{years}_{tag}.npz"
+# the kinds of county-year of panel a, the subset's first (the solid stack)
+SHARE_KINDS = {
+    "imports_known": ["Known imports", "Unknown imports"],
+    "mmr_coverage_only": ["MMR coverage", "All-vaccine coverage"],
+}
+
+
+def data_share_rows(df, tag, in_subset):
+    """
+    Every county-year of analysis_dataset.csv with its period and its kind
+    (panel a): the first kind of SHARE_KINDS when it is in the subset, the
+    second when it is not.
+    """
+    kinds = SHARE_KINDS[tag]
+    rows = df.with_columns(
+        period=pl.when(pl.col("year") >= 2021)
+        .then(pl.lit(PERIODS[1]))
+        .otherwise(pl.lit(PERIODS[0])),
+        kind=pl.when(in_subset)
+        .then(pl.lit(kinds[0]))
+        .otherwise(pl.lit(kinds[1])),
+    )
+    assert (
+        rows.filter(pl.col("kind") == kinds[0]).height
+        == df.filter(in_subset).height
+    ), "the first kind of panel a is not the subset of the figure"
+    return rows
 
 
 def check_buckets(label, rows):
@@ -150,34 +182,41 @@ if __name__ == "__main__":
         },
     )
 
-    fig, ax = imputed_figure.setup_plot(len(SUBSETS), 3)  # type: ignore
-    letters = iter("abcdefghi")
-    for row, (tag, (label, in_subset)) in enumerate(SUBSETS.items()):
+    for tag, (label, in_subset) in SUBSETS.items():
+        fig, ax = imputed_figure.setup_plot(2, 2)  # type: ignore
         rows = df.filter(in_subset)
         check_buckets(label, rows)
         print_places(label, rows)
         for years in YEAR_BUCKETS:
             check_fit_rows(rows, years, tag)
 
-        for column in range(3):
-            ax[row, column].text(  # type: ignore
+        for panel, letter in zip(ax.flat, "abcd"):  # type: ignore
+            panel.text(
                 -0.25,
                 1.08,
-                next(letters),
-                transform=ax[row, column].transAxes,  # type: ignore
+                letter,
+                transform=panel.transAxes,
                 fontsize=24,
                 fontweight="bold",
                 va="top",
                 ha="right",
             )
 
-        # a: the coverage by outbreak size, with the MSR-blocked test of each
+        # a: the share of the county-years and of the cases of each period
+        # that are in the subset
+        plot_data_share(
+            ax[0, 0],  # type: ignore
+            data_share_rows(df, tag, in_subset),
+            SHARE_KINDS[tag],
+            {SHARE_KINDS[tag][0]: None, SHARE_KINDS[tag][1]: "///"},
+        )
+        # b: the coverage by outbreak size, with the MSR-blocked test of each
         # period on the counties of the subset
         imputed_figure.plot_coverage_distribution(
             rows,
             95,
             fig,
-            ax[row, 0],  # type: ignore
+            ax[0, 1],  # type: ignore
             vaccination_metric="estimated_mmr_cov",
             adjacency_matrix_pre=adjacency.assemble_adjacency_matrix(
                 adjacency_data,
@@ -192,18 +231,18 @@ if __name__ == "__main__":
                 .to_list(),
             ),
         )
-        # b: the coverage effect of the fits of the subset, per 1pp over all
+        # c: the coverage effect of the fits of the subset, per 1pp over all
         # the county-years
         imputed_figure.plot_coverage_various_models(
             rows,
             fig,
-            ax[row, 1],  # type: ignore
+            ax[1, 0],  # type: ignore
             year_buckets=YEAR_BUCKETS,
             model_name="All covariates",
             file_tag=f"_{tag}",
             reference_rows=df,
         )
-        # c: the spatial correlation of the 2021-2025 fit
+        # d: the spatial correlation of the 2021-2025 fit
         imputed_figure.plot_car_effect_correlation_simple(
             load_samples(
                 os.path.join(
@@ -212,13 +251,16 @@ if __name__ == "__main__":
                 )
             ),
             fig,
-            ax[row, 2],  # type: ignore
+            ax[1, 1],  # type: ignore
         )
 
-    fig.tight_layout()
-    for ext in ["png", "pdf"]:
-        fig.savefig(
-            os.path.join(fig_dir, f"figure_supplemental_sample_subsets.{ext}"),
-            dpi=300,
-            bbox_inches="tight",
-        )
+        fig.tight_layout()
+        name = label.lower().replace(" ", "_")
+        for ext in ["png", "pdf"]:
+            fig.savefig(
+                os.path.join(
+                    fig_dir, f"figure_supplemental_sample_subsets_{name}.{ext}"
+                ),
+                dpi=300,
+                bbox_inches="tight",
+            )

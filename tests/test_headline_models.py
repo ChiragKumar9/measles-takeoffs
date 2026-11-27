@@ -198,7 +198,7 @@ def toy_s2():
         (MECHANISTIC, "Mechanistic", 0.2),
     ):
         row = {"Pool": pool, "Model": model, WEIGHTED_GAP_COLUMN: gap}
-        row.update({f"AUROC, 5+ (%), {y}": 80.0 + y - 2021 for y in YEARS})
+        row.update({f"AUROC, 10+ (%), {y}": 80.0 + y - 2021 for y in YEARS})
         rows.append(row)
     return pl.from_dicts(rows)
 
@@ -215,7 +215,7 @@ def toy_s1():
                     "AUROC, 1+ (%)": 70.0 + shift,
                     "AUROC, 5+ (%)": 71.0 + shift,
                     "AUROC, 10+ (%)": 72.0 + shift,
-                    "AUPRC, 5+ (%)": 5.0 + shift,
+                    "AUPRC, 10+ (%)": 5.0 + shift,
                 }
             )
         rows.append(
@@ -226,7 +226,7 @@ def toy_s1():
                 "AUROC, 1+ (%)": 1.0,
                 "AUROC, 5+ (%)": 1.0,
                 "AUROC, 10+ (%)": 1.0,
-                "AUPRC, 5+ (%)": 1.0,
+                "AUPRC, 10+ (%)": 1.0,
             }
         )
     return pl.from_dicts(rows)
@@ -243,7 +243,7 @@ def test_the_candidates_are_listed_with_the_smallest_gap_first():
     ].to_list() == [OTHER]
     mechanistic = candidate_table(toy_s1(), toy_s2(), "Mechanistic")
     assert mechanistic["Model"].to_list() == [MECHANISTIC]
-    assert f"AUROC, 5+ (%), {YEARS[0]}" in table.columns
+    assert f"AUROC, 10+ (%), {YEARS[0]}" in table.columns
 
 
 def test_the_outcome_counts_are_those_of_the_cases_including_imports():

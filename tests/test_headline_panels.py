@@ -9,7 +9,6 @@ from outbreak_size.county_scores import CONDITIONS
 from outbreak_size.headline_panels import (
     PERFORMANCE_METRICS,
     case_bucket,
-    conditioned_national_totals,
     performance_values,
 )
 
@@ -103,36 +102,6 @@ def test_a_missing_duplicate_or_empty_value_stops_the_figure():
     )
     with pytest.raises(ValueError, match="no value"):
         performance_values(broken, later, MODELS, 10, "2022-2025", 2026)
-
-
-def test_no_imports_means_no_cases_and_the_totals_follow_the_scaler():
-    rng = np.random.default_rng(0)
-    size = np.full((50, 4), 10.0)
-    assert (
-        conditioned_national_totals(size, np.full((50, 4), 2.0), 0.0, rng) == 0
-    ).all()
-    assert (
-        conditioned_national_totals(size, np.zeros((50, 4)), 5.0, rng) == 0
-    ).all()
-    # hand-computed: a place with Poisson(1) imports N and an outbreak of 10 has
-    # E[(N + 10) * (N >= 1)] = 1 + 10 * (1 - exp(-1)) = 7.321 cases; 4 places
-    # whose expected imports of 2 are conditioned by 0.5 have 29.28 in all
-    n = 200_000
-    totals = conditioned_national_totals(
-        np.full((n, 4), 10.0), np.full((n, 4), 2.0), 0.5, rng
-    )
-    assert totals.shape == (n,)
-    assert totals.mean() == pytest.approx(
-        4 * (1 + 10 * (1 - np.exp(-1))), rel=5e-3
-    )
-    # the same generator state gives the same draws
-    a = conditioned_national_totals(
-        size, np.full((50, 4), 2.0), 1.0, np.random.default_rng(3)
-    )
-    b = conditioned_national_totals(
-        size, np.full((50, 4), 2.0), 1.0, np.random.default_rng(3)
-    )
-    assert (a == b).all()
 
 
 def test_the_buckets_of_the_observed_cases():

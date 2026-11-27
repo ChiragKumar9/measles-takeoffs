@@ -3,14 +3,23 @@ from numpyro import enable_x64, set_host_device_count
 enable_x64()
 set_host_device_count(4)  # use all cores for MCMC
 
+import argparse
 import os
 
 import polars as pl
 import yaml
-from jax.random import PRNGKey
+from jax.random import PRNGKey, fold_in
 from numpyro.infer import Predictive, init_to_median
 
 from outbreak_size import adjacency
+from outbreak_size.case_assignments import place_activity
+from outbreak_size.censoring import (
+    ACTIVE,
+    QUIET,
+    UNKNOWN,
+    censored_rows,
+    part_year_status,
+)
 from outbreak_size.convergence import (
     RHAT_MAX,
     convergence_summary,
@@ -34,6 +43,7 @@ from outbreak_size.model_inputs import (
     scale_covariates,
     stack_rows,
 )
+from outbreak_size.prior_sd import parse_sd
 from outbreak_size.samples_io import save_samples
 from outbreak_size.validation import (
     require_no_nulls,
@@ -49,7 +59,21 @@ output_dir = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "outputs"
 )
 
-GLOBALS_PRIOR_SD = params["validation_globals_prior_sd"]
+# the sd of the globals prior: validation_globals_prior_sd of params.yml, or
+# the one given on the command line (uv run analysis/07_risk_projections.py
+# --sd 10). The files of the fit carry it in their names, so the fits and the
+# projections of two sds sit side by side
+parser = argparse.ArgumentParser()
+parser.add_argument(
+    "--sd",
+    type=parse_sd,
+    default=params["validation_globals_prior_sd"],
+    help=(
+        "The sd of the globals prior of the fit (default: "
+        "validation_globals_prior_sd of params.yml)."
+    ),
+)
+GLOBALS_PRIOR_SD = parser.parse_args().sd
 # the likelihood of the outcome and the scale of the vaccination covariates (see
 # params.yml)
 LIKELIHOOD = params["validation_likelihood"]
@@ -59,6 +83,9 @@ COVARIATE_SCALE = params["covariate_scale"]
 NON_CENTERED_CAR = params["projection_non_centered_car"]
 SPATIAL_SIGMA_SCALE = params["spatial_sigma_prior_scale"]
 MMR_EFFECTIVENESS = params.get("mmr_effectiveness")
+# the part year (the case file stops before the year ends): its rows with
+# recent cases are lower bounds of their final sizes (outbreak_size.censoring)
+PART_YEAR = params["part_year"]
 # the first outbreak year projected: the fit has seen the cases through 2026
 FIRST_PROJECTION_YEAR = 2027
 LAST_PROJECTION_YEAR = 2030
@@ -137,11 +164,30 @@ if __name__ == "__main__":
         in_train=pl.lit(1),
     )
 
+    # the rows of the part year whose count is a lower bound: the places with a
+    # case in the last months of the case file, and those it cannot tell about
+    # (a place with no case in those months is taken as finished: exact)
+    activity = place_activity(
+        os.path.join(data_dir, params["part_year_case_file"]),
+        params["part_year_recent_months"],
+    )
+    status = part_year_status(train, activity, PART_YEAR)
+    print(f"Rows of {PART_YEAR} by what the case file says (cases):")
+    for name in (ACTIVE, QUIET, UNKNOWN):
+        is_row = status == name
+        print(
+            f"  {name}: {is_row.sum()} rows, "
+            f"{train.filter(is_row)['cases_outbreak'].sum()} cases"
+        )
+    train = train.with_columns(
+        censored=censored_rows(train, activity, PART_YEAR)
+    )
+
     # concatenate with the projection dataset (the cases of the projection rows
     # are placeholders)
     df = stack_rows(
         train, df.with_columns(in_train=pl.lit(0)), cases_as_int=True
-    )
+    ).with_columns(censored=pl.col("censored").fill_null(False))
 
     # a null model input would silently give its county -1 cases
     require_no_nulls(
@@ -208,6 +254,7 @@ if __name__ == "__main__":
         dict(
             is_observed=df["in_train"].to_jax(),
             cases=df["cases_outbreak"].to_jax(),
+            censored=df["censored"].to_jax(),
         ),
         seed=params["seed"],
         non_centered_car=NON_CENTERED_CAR,
@@ -334,8 +381,11 @@ if __name__ == "__main__":
             scenario_predictive = Predictive(
                 scenario_model.fit, posterior_samples
             )
+            # one key per year (the same for every scenario of the year, so the
+            # scenarios stay paired): the draws of different years are
+            # independent, as the cumulative intervals over the years assume
             scenario_samples = scenario_predictive(
-                PRNGKey(params["seed"]),
+                fold_in(PRNGKey(params["seed"]), future_year),
                 is_observed=combined["in_train"].to_jax(),
                 cases=None,
             )

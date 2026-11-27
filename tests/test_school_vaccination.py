@@ -43,6 +43,14 @@ CFG = {
         "washington_post": {"denominator": ["IA"]},
         "chen_bento": {"not_denominator": ["TX"]},
     },
+    "enrollment_basis_test": {
+        "max_enrollment": 200,
+        "tolerance_students": 0.02,
+        "tolerance_per_student": 0.0005,
+        "min_schools": 30,
+        "denominator_min_share": 0.85,
+        "not_denominator_below_share": 0.5,
+    },
     "low_rate": {
         "below": 50,
         "below_min_enrollment": 50,
@@ -1294,11 +1302,46 @@ def test_the_enrollment_denominator_test():
     percent = [
         {"state": "CC", "enrollment": 7.0, "rate": 43.0} for _ in range(40)
     ]  # a whole percent: untestable
-    out = sv.enrollment_denominator_test(schools(whole + off + percent))
+    out = sv.enrollment_denominator_test(
+        schools(whole + off + percent), CFG["enrollment_basis_test"]
+    )
     assert dict(zip(out["state"], out["enrollment_basis"])) == {
         "AA": "denominator",
         "BB": "not_denominator",
     }
+
+
+def test_the_thresholds_of_the_enrollment_test_are_its_settings():
+    whole = [
+        {"state": "AA", "enrollment": 7.0, "rate": 100 * 3 / 7}
+        for _ in range(40)
+    ]
+    off = [{"state": "BB", "enrollment": 7.0, "rate": 42.5} for _ in range(40)]
+    data = schools(whole + off)
+    test = CFG["enrollment_basis_test"]
+    # 40 testable schools in each state: a minimum of 41 leaves both out
+    assert (
+        sv.enrollment_denominator_test(
+            data, {**test, "min_schools": 41}
+        ).height
+        == 0
+    )
+    # AA passes every school, so it cannot miss a share of 0.85, but a share
+    # that cannot be met (above 1) makes it 'ambiguous', not 'not_denominator'
+    # (its share, 1, is not below 0.5)
+    out = sv.enrollment_denominator_test(
+        data, {**test, "denominator_min_share": 1.01}
+    )
+    assert dict(zip(out["state"], out["enrollment_basis"]))["AA"] == (
+        "ambiguous"
+    )
+    # schools of 7 students are above a maximum enrollment of 6: none is tested
+    assert (
+        sv.enrollment_denominator_test(
+            data, {**test, "max_enrollment": 6}
+        ).height
+        == 0
+    )
 
 
 def test_a_single_point_projects_like_the_same_point_among_others():

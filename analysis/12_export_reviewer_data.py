@@ -2563,7 +2563,7 @@ the full file has two rows for each of the 2 Wayne County county-years.
 }
 
 Rows are **county-years with at least one reported case**, not a full county panel. A
-county-year is (state, county, year). `params.yml: inclusion_threshold` is not applied.
+county-year is (state, county, year).
 
 
 ## How rows flow (`row_flow.csv`)

@@ -42,6 +42,65 @@ def test_draw_summary_along_an_axis_summarizes_each_unit():
     assert mean.tolist() == [2.0, 15.0] and median.tolist() == [2.0, 15.0]
 
 
+def test_quantiles_by_column_interpolate_between_the_order_statistics():
+    # five draws of two units; the order statistics of the first unit are 0..4,
+    # of the second 10, 20, 30, 40, 50. With n = 5 the 2.5th percentile is at
+    # position 0.025 * 4 = 0.1 (0.9 of the lowest + 0.1 of the next), the 97.5th
+    # at 3.9 (0.1 of the 4th + 0.9 of the largest) and the median at 2
+    draws = np.array(
+        [[4.0, 10.0], [0.0, 30.0], [2.0, 20.0], [1.0, 40.0], [3.0, 50.0]]
+    )
+    median, lower, upper = st._quantiles_by_column(draws, [50.0, 2.5, 97.5])
+    assert median.tolist() == [2.0, 30.0]
+    assert lower.tolist() == pytest.approx([0.1, 11.0])
+    assert upper.tolist() == pytest.approx([3.9, 49.0])
+
+
+def test_quantiles_by_column_equal_numpy_on_draws_with_ties_and_zeros():
+    rng = np.random.default_rng(1)
+    draws = np.exp(rng.normal(0, 2, (2000, 40))) * rng.choice(
+        [0.0, 1.0], size=(2000, 40), p=[0.3, 0.7]
+    )
+    got = st._quantiles_by_column(draws, [50.0, 2.5, 97.5])
+    expected = np.percentile(draws, [50.0, 2.5, 97.5], axis=0)
+    assert got == pytest.approx(expected, rel=1e-12, abs=1e-12)
+
+
+def test_draw_summary_by_column_agrees_with_jax_in_double_precision():
+    from jax.experimental import enable_x64
+
+    rng = np.random.default_rng(2)
+    draws = np.exp(rng.normal(0, 1.5, (800, 30)))
+    with enable_x64():
+        samples = jnp.asarray(draws)
+        mean, median, lower, upper = st.draw_summary(samples, axis=0)
+        reference = (
+            jnp.median(samples, axis=0),
+            jnp.percentile(samples, 2.5, axis=0),
+            jnp.percentile(samples, 97.5, axis=0),
+        )
+    assert np.asarray(median) == pytest.approx(
+        np.asarray(reference[0]), rel=1e-13
+    )
+    assert np.asarray(lower) == pytest.approx(
+        np.asarray(reference[1]), rel=1e-13
+    )
+    assert np.asarray(upper) == pytest.approx(
+        np.asarray(reference[2]), rel=1e-13
+    )
+    assert np.asarray(mean) == pytest.approx(draws.mean(axis=0), rel=1e-12)
+
+
+def test_draw_summary_by_column_keeps_a_nan_in_its_column_only():
+    from jax.experimental import enable_x64
+
+    draws = np.array([[1.0, np.nan], [2.0, 5.0], [3.0, 6.0]])
+    with enable_x64():
+        _, median, lower, upper = st.draw_summary(jnp.asarray(draws), axis=0)
+    assert median.tolist()[0] == 2.0 and np.isnan(median.tolist()[1])
+    assert np.isnan(lower.tolist()[1]) and np.isnan(upper.tolist()[1])
+
+
 def test_risk_ranks_by_cases_and_by_incidence():
     """Unit 0 has the most cases but the largest population, so it is the
     highest by count and the lowest by incidence."""
@@ -117,6 +176,7 @@ def scenario_table(**overrides):
         all_future_samples=samples_by_scenario(),
         importation_samples=jnp.full((3, 3), 0.5),
         importation_count_samples=jnp.full((3, 3), 1.0),
+        import_probability_samples=jnp.full((3, 3), 0.5),
         scenario_labels=LABELS,
     )
     args.update(overrides)
@@ -160,7 +220,7 @@ def test_scenario_table_importation_columns_summarize_the_draws():
     out = scenario_table(
         vaccination_scenarios=["baseline"],
         future_years=[2026],
-        importation_samples=probabilities,
+        import_probability_samples=probabilities,
     )
     assert out["importation_probability_mean"].to_list() == pytest.approx(
         [0.2, 0.2, 0.2]
@@ -237,6 +297,7 @@ def state_scenario_table(**overrides):
         all_future_samples=samples_by_scenario(),
         importation_samples=jnp.full((3, 3), 0.5),
         importation_count_samples=jnp.full((3, 3), 1.0),
+        import_probability_samples=jnp.full((3, 3), 0.5),
         scenario_labels=LABELS,
     )
     args.update(overrides)
@@ -286,7 +347,12 @@ def intervention_pkg(intervention, scenario, year):
     cases = {"ban": [5.0, 10.0, 40.0], "improve": [10.0, 20.0, 40.0]}[
         intervention
     ]
-    return {"fips": ["01", "02", "04"], "predictions": jnp.array([cases] * 3)}
+    return {
+        "fips": ["01", "02", "04"],
+        "predictions": jnp.array([cases] * 3),
+        # counties 01 and 02 are intervened, 04 is not
+        "intervention_applied": [True, True, False],
+    }
 
 
 BASELINE_FIPS = ["01", "02", "03", "04"]
@@ -445,6 +511,7 @@ def test_cumulative_change_weights_the_years_by_their_cases():
         return {
             "fips": ["01", "02", "04"],
             "predictions": jnp.array([[value, 20.0, 40.0]] * 3),
+            "intervention_applied": [True, True, False],
         }
 
     args = intervention_args(load_intervention)
@@ -543,3 +610,157 @@ def test_nationwide_summary_has_baseline_and_interventions():
     assert ban["single_year_cases_p025"].to_list() == pytest.approx(
         [55.0, 55.0]
     )
+
+
+# --- the clamp to the baseline and the percent averted ----------------------------
+
+
+def test_percent_averted_is_positive_when_cases_are_averted():
+    out = st.percent_averted(
+        jnp.array([[15.0, 5.0, 3.0]]), jnp.array([[10.0, 10.0, 0.0]])
+    )
+    assert out.tolist() == [[-50.0, 50.0, 0.0]]  # type: ignore
+
+
+def test_clamp_takes_the_smaller_draw_where_intervened_and_leaves_the_rest_alone():
+    predictions = jnp.array([[5.0, 30.0, 12.0], [12.0, 10.0, 7.0]])
+    baseline = jnp.array([[10.0, 20.0, 9.0], [10.0, 20.0, 9.0]])
+    out = st.clamp_to_baseline(
+        "ban", predictions, baseline, [True, True, False]
+    )
+    # draw 1: min(5, 10), min(30, 20), the intervention's own 12 (above the
+    # baseline's 9: not clamped); draw 2: min(12, 10), min(10, 20), its own 7
+    assert out.tolist() == [[5.0, 20.0, 12.0], [10.0, 10.0, 7.0]]
+
+
+def test_the_clamp_refuses_remove_bans():
+    with pytest.raises(ValueError):
+        st.clamp_to_baseline(
+            "remove_bans", jnp.ones((2, 1)), jnp.ones((2, 1)), [True]
+        )
+
+
+def raising_pkg(intervention, scenario, year):
+    """County 01 (intervened) has 30 cases against the baseline's 10 (the
+    model says the intervention raised them); county 02 (intervened) has 10
+    against 20; county 04 (not intervened) has 45 against the baseline's 40."""
+    return {
+        "fips": ["01", "02", "04"],
+        "predictions": jnp.array([[30.0, 10.0, 45.0]] * 3),
+        "intervention_applied": [True, True, False],
+    }
+
+
+def test_the_county_table_clamps_the_draws_and_flags_the_intervened_counties():
+    out = st.county_intervention_effects(
+        locations=LOCATIONS, **intervention_args(raising_pkg)
+    )
+    ban = out.filter(pl.col("intervention") == "Ban").sort("fips", "year")
+    one = ban.filter(pl.col("fips") == "01")
+    assert one["pct_change_mean"].to_list() == pytest.approx([0.0, 0.0])
+    two = ban.filter(pl.col("fips") == "02")
+    assert two["pct_change_mean"].to_list() == pytest.approx([-50.0, -50.0])
+    # the county that is not intervened keeps the intervention's own draws
+    # (45 against the baseline's 40): it is not clamped
+    four = ban.filter(pl.col("fips") == "04")
+    assert four["pct_change_mean"].to_list() == pytest.approx([12.5, 12.5])
+    assert one["intervened"].to_list() == [True, True]
+    assert four["intervened"].to_list() == [False, False]
+
+
+def test_without_the_clamp_the_county_table_keeps_the_draws_as_saved():
+    out = st.county_intervention_effects(
+        locations=LOCATIONS,
+        clamp_draws=False,
+        **intervention_args(raising_pkg),
+    )
+    ban = out.filter(pl.col("intervention") == "Ban").sort("fips", "year")
+    one = ban.filter(pl.col("fips") == "01")
+    assert one["pct_change_mean"].to_list() == pytest.approx([200.0, 200.0])
+    four = ban.filter(pl.col("fips") == "04")
+    assert four["pct_change_mean"].to_list() == pytest.approx([12.5, 12.5])
+
+
+def test_nationwide_summary_reports_the_percent_averted_in_all_counties_and_in_the_touched_ones():
+    out = st.nationwide_summary(**nationwide_args())
+    ban = out.filter(pl.col("intervention") == "Ban").sort("year")
+    # the counties both project (01, 02, 04): the baseline has 10 + 20 + 40 = 70
+    # cases a year, the intervention 5 + 10 + 40 = 55: 15 / 70 averted; in the
+    # intervened counties (01, 02): 15 of 30 = 50%
+    assert ban["single_year_pct_averted_median"].to_list() == pytest.approx(
+        [100 * 15 / 70] * 2
+    )
+    assert ban["cumulative_pct_averted_median"].to_list() == pytest.approx(
+        [100 * 15 / 70] * 2
+    )
+    assert ban[
+        "single_year_pct_averted_touched_median"
+    ].to_list() == pytest.approx([50.0, 50.0])
+    assert ban[
+        "cumulative_pct_averted_touched_p975"
+    ].to_list() == pytest.approx([50.0, 50.0])
+    baseline = out.filter(pl.col("intervention") == "baseline")
+    assert baseline["single_year_pct_averted_median"].null_count() == 2
+
+
+# --- a seeding that differs by year ---------------------------------------------
+
+
+def seeding_by_year(year):
+    """Every county is seeded with probability 1 in 2026 and 0.5 in 2027, with
+    no imports."""
+    return jnp.full((3, 4), 1.0 if year == 2026 else 0.5), jnp.zeros((3, 4))
+
+
+def test_the_tables_take_the_importation_draws_of_each_year_from_a_function():
+    args = nationwide_args()
+    args["importation_samples"] = seeding_by_year
+    args["importation_count_samples"] = None
+    out = st.nationwide_summary(**args)
+    baseline = out.filter(pl.col("intervention") == "baseline").sort("year")
+    # all four counties: 100 cases at probability 1 (2026), 50 at 0.5 (2027)
+    assert baseline["single_year_cases_mean"].to_list() == pytest.approx(
+        [100.0, 50.0]
+    )
+    ban = out.filter(pl.col("intervention") == "Ban").sort("year")
+    assert ban["single_year_cases_mean"].to_list() == pytest.approx(
+        [55.0, 27.5]
+    )
+    # the percent averted is the same in both years (15 of 70 cases)
+    assert ban["single_year_pct_averted_median"].to_list() == pytest.approx(
+        [100 * 15 / 70] * 2
+    )
+
+
+def test_the_importation_columns_are_the_import_probability_not_the_seeding_one():
+    # the seeding of a year (probability 1.0 in 2026 and 0.5 in 2027) makes the
+    # cases; the importation columns are the probability of an import, 0.2 in
+    # every year
+    out = st.vaccination_scenario_effects(
+        vaccination_scenarios=["baseline"],
+        future_years=[2026, 2027],
+        future_base_df=pl.DataFrame(
+            {
+                "fips": ["01", "02"],
+                "state": ["A", "A"],
+                "county": ["x", "y"],
+                "pop": [100, 400],
+            }
+        ),
+        all_future_samples={
+            ("baseline", 2026): jnp.array([[10.0, 20.0]] * 3),
+            ("baseline", 2027): jnp.array([[10.0, 20.0]] * 3),
+        },
+        importation_samples=lambda year: (
+            jnp.full((3, 2), 1.0 if year == 2026 else 0.5),
+            jnp.zeros((3, 2)),
+        ),
+        importation_count_samples=None,
+        import_probability_samples=jnp.full((3, 2), 0.2),
+        scenario_labels={"baseline": "Baseline"},
+    ).sort("fips", "year")
+    one = out.filter(pl.col("fips") == "01")
+    assert one["importation_probability_mean"].to_list() == pytest.approx(
+        [0.2, 0.2]
+    )
+    assert one["expected_cases_mean"].to_list() == pytest.approx([10.0, 5.0])

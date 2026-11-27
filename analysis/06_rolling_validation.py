@@ -38,6 +38,7 @@ from outbreak_size.model_inputs import (
     stack_rows,
 )
 from outbreak_size.poisson import LIKELIHOODS
+from outbreak_size.prior_sd import parse_sd
 from outbreak_size.samples_io import save_samples
 from outbreak_size.validation import validation_file_name, variant_file_suffix
 
@@ -50,12 +51,12 @@ output_dir = os.path.join(
 with open("params.yml", "r") as f:
     params = yaml.safe_load(f)
 
-GLOBALS_PRIOR_SD = params["validation_globals_prior_sd"]
-# the likelihood of the outcome and the scale of the vaccination covariates (see
-# params.yml). To run another variant, give them on the command line, for
-# example: uv run analysis/06_rolling_validation.py --likelihood poisson
-# --covariate-scale raw. A variant other than the negative binomial with the
-# natural scale writes files whose names say which variant it is
+# the likelihood of the outcome, the scale of the vaccination covariates and the
+# globals prior sd (see params.yml). To run another variant, give them on the
+# command line, for example: uv run analysis/06_rolling_validation.py
+# --likelihood poisson --covariate-scale raw. A variant other than the negative
+# binomial with the natural scale writes files whose names say which variant it
+# is; the name of a fit always says its globals prior sd
 parser = argparse.ArgumentParser()
 parser.add_argument(
     "--likelihood",
@@ -66,6 +67,16 @@ parser.add_argument(
     "--covariate-scale",
     choices=COVARIATE_SCALES,
     default=params["covariate_scale"],
+)
+parser.add_argument(
+    "--sd",
+    type=parse_sd,
+    default=params["validation_globals_prior_sd"],
+    help=(
+        "The sd of the globals prior of the fits (default: "
+        "validation_globals_prior_sd of params.yml). The files of the fits "
+        "carry it in their names, so the fits of two sds sit side by side."
+    ),
 )
 parser.add_argument(
     "--headline-2026",
@@ -80,8 +91,27 @@ parser.add_argument(
         "headline models are chosen."
     ),
 )
+parser.add_argument(
+    "--headline-validation-years",
+    type=int,
+    nargs="+",
+    default=None,
+    help=(
+        "Fit only the headline statistical model (chosen with "
+        "06b_choose_headline_models.py) for these validation years (from "
+        "2021 to 2025), each trained on its window before the year, at the "
+        "sd of --sd: a test of an sd on some years of the rolling "
+        "validation without its 168 fits. The mechanistic fits (they have "
+        "no prior sd) are left as they are."
+    ),
+)
 args = parser.parse_args()
 HEADLINE_2026 = args.headline_2026
+HEADLINE_VALIDATION_YEARS = args.headline_validation_years
+assert not (HEADLINE_2026 and HEADLINE_VALIDATION_YEARS), (
+    "--headline-2026 and --headline-validation-years are two different runs"
+)
+GLOBALS_PRIOR_SD = args.sd
 LIKELIHOOD = args.likelihood
 COVARIATE_SCALE = args.covariate_scale
 VARIANT_SUFFIX = variant_file_suffix(LIKELIHOOD, COVARIATE_SCALE)
@@ -153,6 +183,26 @@ if __name__ == "__main__":
                 f"Headline mechanistic model: {headline.mechanistic}, "
                 f"fitted on {mechanistic_years[0]}-{mechanistic_years[-1]}"
             )
+    elif HEADLINE_VALIDATION_YEARS:
+        # the headline statistical model on some years of the rolling
+        # validation: one window for each year, from the start year of the
+        # model to the year before
+        headline = read_headline_models(
+            os.path.join(output_dir, HEADLINE_FILE_NAME), fig_dir="figures"
+        )
+        headline_design = headline.statistical
+        assert all(
+            2021 <= year <= 2025 for year in HEADLINE_VALIDATION_YEARS
+        ), "the validation years are 2021 to 2025"
+        validation_windows = [
+            training_years(headline_design.start_year, year)
+            for year in HEADLINE_VALIDATION_YEARS
+        ]
+        print(
+            f"Headline model {headline_design.name} at sd "
+            f"{GLOBALS_PRIOR_SD}, validation years "
+            f"{HEADLINE_VALIDATION_YEARS}: windows {validation_windows}"
+        )
 
     # spatial component
     adjacency_data = pl.read_csv(
@@ -197,7 +247,7 @@ if __name__ == "__main__":
         [True, False],
         list(models.items()),
     )
-    if HEADLINE_2026:
+    if HEADLINE_2026 or HEADLINE_VALIDATION_YEARS:
         assert headline_design is not None
         cars = [headline_design.spatial]
         pools = [headline_design.pooled]
@@ -299,6 +349,8 @@ if __name__ == "__main__":
                     train_years = [headline_years]
                     if mechanistic_only_years:
                         train_years.append(mechanistic_only_years)
+                elif HEADLINE_VALIDATION_YEARS:
+                    train_years = validation_windows
 
                 for years in train_years:
                     # the file of the model samples of this configuration
@@ -342,7 +394,12 @@ if __name__ == "__main__":
 
                     # we also need to test the mechanistic model
                     # (once for each set of years, not for every model)
-                    if str(years) not in mechanistic_done_for_years:
+                    # (not for the validation years of one sd: the mechanistic
+                    # fits do not depend on it, a refit would overwrite them)
+                    if (
+                        str(years) not in mechanistic_done_for_years
+                        and not HEADLINE_VALIDATION_YEARS
+                    ):
                         mechanistic_done_for_years.add(str(years))
 
                         # The model is in outbreak_size.mechanistic (see its
@@ -520,7 +577,7 @@ if __name__ == "__main__":
                         ),
                         seed=params["seed"],
                         non_centered_car=NON_CENTERED_CAR,
-                        label=f"{model_name}_{years}_pool={pool}_CAR={car}{VARIANT_SUFFIX}",
+                        label=f"{model_name}_{years}_pool={pool}_CAR={car}{VARIANT_SUFFIX}_globals_prior_sd={GLOBALS_PRIOR_SD}",
                         spatial=car,
                         init_strategy=init_to_median(num_samples=100),
                         target_accept_prob=target_accept_prob,

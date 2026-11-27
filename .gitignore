@@ -28,6 +28,7 @@ outputs/reviewer_data_unhashed/
 outputs/census_cache.sqlite
 *.npz
 *.rds
+outputs/*.json
 
 # Documents
 *.doc

@@ -6,11 +6,21 @@ for the cases including imports, and the places that had many cases.
 The input is one row per place and year (every place the table scores, see
 place_scores), with the cases it had, the sociodemographic covariates of the place,
 and the score of each model (columns STATISTICAL_SCORE and MECHANISTIC_SCORE, higher
-is higher risk). A
+is higher risk; for the statistical model the event-matched score of LEVEL cases,
+outbreak_size.event_scores). A
 model flags the highest `share` of the scores of a year, the rule of the table's
-sensitivity and specificity (county_scores.top_share_metrics). The places with at
+sensitivity and specificity (county_scores.top_share_metrics); places that tie at
+the cutoff are all flagged. The places with at
 least `level` cases are put in four groups: flagged by both models, by the
 statistical model only, by the mechanistic model only, or by neither.
+
+The cases found. For a share x, the share of the cases of the places with at least
+`level` cases that are in the places a model ranks in the highest x% of the places
+with a case (cases_found, the curve of the figure), for each year and averaged over
+the years that have such a place (mean_cases_found). Two baselines are ranked the
+same way and flag no places: the population of the place and the cases it had in
+the years before (the prior-cases ranking of the scoring table), the score of a
+place with no prior case tying with the others at the average percentile.
 """
 
 import numpy as np
@@ -18,6 +28,11 @@ import polars as pl
 
 STATISTICAL_SCORE = "Statistical score"
 MECHANISTIC_SCORE = "Mechanistic score"
+# the two baselines of the cases found (they flag no places): the places ranked
+# by their population and by the cases they had in the years before
+POPULATION_SCORE = "Population size score"
+PRIOR_CASES_SCORE = "Prior cases score"
+BASELINE_SCORES = [POPULATION_SCORE, PRIOR_CASES_SCORE]
 STATISTICAL_FLAG = "Statistical flagged"
 MECHANISTIC_FLAG = "Mechanistic flagged"
 GROUPS = ["Both", "Statistical only", "Mechanistic only", "Neither"]
@@ -25,7 +40,7 @@ GROUPS = ["Both", "Statistical only", "Mechanistic only", "Neither"]
 # with a case flagged (as in the table's sensitivity), the places with at least LEVEL
 # outbreak cases (the column OUTCOME) compared
 SHARE = 0.10
-LEVEL = 5
+LEVEL = 10
 OUTCOME = "cases_outbreak"
 # the places the figure draws (discordance_places), written by
 # analysis/table_flag_discordance_places.py
@@ -51,20 +66,16 @@ COVARIATES = {
 def top_share_flags(score, share):
     """
     Which places have the highest `share` of the scores: the ceil(share * n)
-    highest. Places that tie at the cutoff cannot be split into a yes and a no,
-    so a tie that crosses the cutoff is an error (the table's metrics split such
-    places in proportion; a flag has no proportion).
+    highest. Places that tie at the cutoff cannot be split into a yes and a no
+    (the table's metrics split such places in proportion; a flag has no
+    proportion), so all of them are flagged: when a tie crosses the cutoff,
+    more than ceil(share * n) places are flagged.
     """
     score = np.asarray(score, dtype=float)
     if np.isnan(score).any():
         raise ValueError("a place has no score")
     flagged = int(np.ceil(share * len(score)))
     cutoff = np.sort(score)[::-1][flagged - 1]
-    if (score >= cutoff).sum() != flagged:
-        raise ValueError(
-            f"{(score == cutoff).sum()} places tie at the cutoff of the top "
-            f"{share:.0%}: the flags are not defined"
-        )
     return score >= cutoff
 
 
@@ -108,27 +119,29 @@ def discordance_places(
     places, first_year, share=SHARE, level=LEVEL, outcome=OUTCOME
 ):
     """
-    The places the discordance figure draws, and nothing else: of the places with a
-    case in `first_year` or later, those with at least `level` cases in `outcome`
-    that at least one model flagged (the highest `share` of the scores of the
-    places with a case of their year), most cases first (the order of `places`
-    breaks ties). `places` is every place the table scores, with the columns
-    STATISTICAL_SCORE and MECHANISTIC_SCORE and the COVARIATES. Each place has its
-    group, the percentile of each model's score among the places with a case of its
-    year, and each covariate in its own units and as a percentile among ALL the
-    places of its year (so the file holds no score of any other place, and no
-    model's performance by year).
+    The places the discordance figure draws: of the places with a case in
+    `first_year` or later, those with at least `level` cases in `outcome`, most
+    cases first (the order of `places` breaks ties). `places` is every place the
+    table scores, with the columns STATISTICAL_SCORE and MECHANISTIC_SCORE, the
+    BASELINE_SCORES (population and prior cases, higher is higher risk) and the
+    COVARIATES. Each place has its group (flagged by both models, by one, or by
+    neither: a model flags the highest `share` of the scores of the places with a
+    case of its year), the percentile of each model's score and of each baseline
+    among the places with a case of its year, and each covariate in its own units and as a percentile among
+    ALL the places of its year. The places that neither model flagged are kept,
+    for the denominators of the cases found (cases_found); the file holds the
+    scores of no other place.
     """
     places = add_percentiles(places, list(COVARIATES))
     flagged = add_flags(
         places.filter((pl.col("cases") >= 1) & (pl.col("year") >= first_year)),
         share,
     )
-    flagged = add_percentiles(flagged, [STATISTICAL_SCORE, MECHANISTIC_SCORE])
-    grouped = (
-        add_groups(flagged, level, outcome)
-        .filter(pl.col("group") != "Neither")
-        .sort(outcome, descending=True, maintain_order=True)
+    flagged = add_percentiles(
+        flagged, [STATISTICAL_SCORE, MECHANISTIC_SCORE, *BASELINE_SCORES]
+    )
+    grouped = add_groups(flagged, level, outcome).sort(
+        outcome, descending=True, maintain_order=True
     )
     return grouped.select(
         "year",
@@ -139,9 +152,54 @@ def discordance_places(
         "group",
         f"{STATISTICAL_SCORE} percentile",
         f"{MECHANISTIC_SCORE} percentile",
+        *[f"{c} percentile" for c in BASELINE_SCORES],
         *COVARIATES,
         *[f"{c} percentile" for c in COVARIATES],
     )
+
+
+def cases_found(places, column, shares, outcome=OUTCOME):
+    """
+    The share (%) of the cases (`outcome`) of `places`, the places of ONE year
+    with enough cases (discordance_places, the groups of every kind), that are in
+    the places a model ranks in the highest x% of the places with a case of the
+    year, for each x of `shares` (fractions, 0.10 for the top 10%). `column` is the
+    percentile of the model's score ("<STATISTICAL_SCORE> percentile"). A place is
+    in the highest x% when its percentile is above 100 - 100 x: with the share
+    SHARE this is the set of places the model flags when no places tie at the
+    cutoff (a tie at the cutoff is flagged whole by top_share_flags, and ranked at
+    its average percentile here).
+    """
+    cases = places[outcome].to_numpy().astype(float)
+    percentile = places[column].to_numpy()
+    if cases.sum() == 0:
+        raise ValueError("no cases in the places of the year")
+    return np.array(
+        [
+            100 * cases[percentile > 100 * (1 - share)].sum() / cases.sum()
+            for share in shares
+        ]
+    )
+
+
+def mean_cases_found(grouped, column, shares, outcome=OUTCOME):
+    """
+    The mean over the years that have a place with enough cases of cases_found
+    (every such year the same weight). Returns the mean for each x of `shares`
+    and the number of places of each of those years, {year: places}.
+    """
+    years = sorted(grouped["year"].unique().to_list())
+    places = {
+        year: grouped.filter(pl.col("year") == year).height for year in years
+    }
+    curves = [
+        cases_found(
+            grouped.filter(pl.col("year") == year), column, shares, outcome
+        )
+        for year in years
+        if places[year] > 0
+    ]
+    return np.mean(curves, axis=0), {y: n for y, n in places.items() if n > 0}
 
 
 def group_counts(grouped):

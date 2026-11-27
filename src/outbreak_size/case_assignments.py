@@ -95,6 +95,26 @@ def shapefile_counties(data_dir: str) -> pl.DataFrame:
     ).sort("fips")
 
 
+def place_name(row, path: str) -> str:
+    """The name of the place of an assignment row (a dict with state, county
+    and geo_unit): a multi-county unit has the name of UNIT_KEYS, a county
+    its spelling in the vaccination data."""
+    state, county, geo = row["state"], row["county"], row["geo_unit"]
+    if geo in ("health_district", "region"):
+        if (state, county) in UNIT_KEYS:
+            return UNIT_KEYS[(state, county)]
+        # the citywide rows of New York City: "New York City" becomes
+        # Kings in process_outbreaks_df
+        if (state, county) == ("New York", "New York City"):
+            return county
+        raise ValueError(
+            f"{path}: the {geo} {county!r} of {state} is not a known "
+            "unit (outbreak_size.case_assignments.UNIT_KEYS) or a "
+            "dropped one (DROPPED_UNITS)"
+        )
+    return SPELLING.get((state, county), county)
+
+
 def read_case_assignments(
     path: str,
     year: int,
@@ -154,26 +174,10 @@ def read_case_assignments(
 
     # the multi-county units: each must be known (a unit the code does not
     # know would otherwise be silently lost to the model)
-    def place_name(row):
-        state, county, geo = row["state"], row["county"], row["geo_unit"]
-        if geo in ("health_district", "region"):
-            if (state, county) in UNIT_KEYS:
-                return UNIT_KEYS[(state, county)]
-            # the citywide rows of New York City: "New York City" becomes
-            # Kings in process_outbreaks_df
-            if (state, county) == ("New York", "New York City"):
-                return county
-            raise ValueError(
-                f"{path}: the {geo} {county!r} of {state} is not a known "
-                "unit (outbreak_size.case_assignments.UNIT_KEYS) or a "
-                "dropped one (DROPPED_UNITS)"
-            )
-        return SPELLING.get((state, county), county)
-
     placed = placed.with_columns(
         original_county=pl.col("county"),
         place=pl.struct("state", "county", "geo_unit").map_elements(
-            place_name, return_dtype=pl.String
+            lambda row: place_name(row, path), return_dtype=pl.String
         ),
     )
 
@@ -263,6 +267,53 @@ def read_case_assignments(
             f"counted drops make {accounted}"
         )
     return out, report
+
+
+def place_activity(path: str, months) -> pl.DataFrame:
+    """
+    The places of an assignment file and their cases in some months, to tell
+    the places that are still having cases from the quiet ones.
+
+    One row per place that `read_case_assignments` places (the same rows are
+    left out: the state-level rows and the dropped units; the counties it adds
+    by hand have no row in the file, so none here): state, county (the place
+    name, as `read_case_assignments` names it), recent_cases (the net cases
+    of the place's assignment rows whose month is in `months`) and undated
+    (how many of its assignment rows have no month: they are in no window).
+    """
+    raw = pl.read_csv(path, infer_schema_length=None)
+    # the file lists New York City as a state of its own
+    assigned = raw.filter(pl.col("row_type") == "assignment").with_columns(
+        state=pl.when(pl.col("state") == "New York City")
+        .then(pl.lit("New York"))
+        .otherwise(pl.col("state"))
+    )
+    is_state_only = (pl.col("geo_unit") == "state") | pl.col(
+        "county"
+    ).is_null()
+    units = assigned.filter(~is_state_only)
+    is_dropped = pl.struct("state", "county").map_elements(
+        lambda r: (r["state"], r["county"]) in DROPPED_UNITS,
+        return_dtype=pl.Boolean,
+    )
+    return (
+        units.filter(~is_dropped)
+        .with_columns(
+            place=pl.struct("state", "county", "geo_unit").map_elements(
+                lambda row: place_name(row, path), return_dtype=pl.String
+            )
+        )
+        .group_by("state", "place", maintain_order=True)
+        .agg(
+            recent_cases=pl.col("case_count")
+            .filter(pl.col("month").is_in(list(months)))
+            .sum()
+            .round(0)
+            .cast(pl.Int64),
+            undated=pl.col("month").is_null().sum().cast(pl.Int64),
+        )
+        .rename({"place": "county"})
+    )
 
 
 def _report(
