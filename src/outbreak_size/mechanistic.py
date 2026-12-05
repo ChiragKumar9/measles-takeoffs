@@ -102,11 +102,10 @@ k is the number of free columns of the fit (the slope only when it is above 0,
 because a slope held at 0 is not fitted; the year and state effects) plus one
 for the threshold size plus one for each state left out.
 
-The mean of the model is not limited by the population. For drawing numbers of
-cases, or for evaluating a distribution, limit it with `limit_to_population`
-(a place cannot have more cases than people). For ranking, use the unlimited
-mean, so that a small place is not moved down the ranking only because of its
-population.
+The mean of the model is not limited by the population, for ranking, for drawing
+numbers of cases or for evaluating a distribution (the statistical models have
+no limit either), so that a small place is not moved down the ranking only
+because of its population.
 """
 
 from typing import Any
@@ -194,11 +193,6 @@ def poisson_log_likelihood(cases, mean):
     return float(
         np.sum(special.xlogy(cases, mean) - mean - special.gammaln(cases + 1))
     )
-
-
-def limit_to_population(mean, population):
-    """A place cannot have more cases than people."""
-    return np.minimum(mean, population)
 
 
 def require_populations_above_threshold(fit, population):

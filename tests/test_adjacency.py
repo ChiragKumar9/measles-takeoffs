@@ -91,8 +91,8 @@ def test_the_planning_regions_of_connecticut_are_removed():
     assert ("01001", None) in set(
         zip(result["County GEOID"], result["Neighbor GEOID"])
     )
-    # the county pairs replaced them, and Westchester no longer reaches
-    # Hampden through a region
+    # the county pairs stand in for the planning regions, so Westchester does
+    # not reach Hampden through a region
     pairs_after = set(zip(result["County GEOID"], result["Neighbor GEOID"]))
     assert ("36119", "09001") in pairs_after
     assert ("36119", "25013") not in pairs_after

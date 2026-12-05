@@ -249,8 +249,8 @@ def higher_level_regions() -> dict[str, list[str]]:
             "13191",  # McIntosh
         ],
         # The Northeast Kansas Healthcare Coalition's 23 counties (the
-        # coalition's own site; KDHE's page was not reachable, so medium
-        # confidence): https://www.kshcc.com/about-nekshcc.html
+        # coalition's own site; not cross-checked against KDHE):
+        # https://www.kshcc.com/about-nekshcc.html
         "Northeast HCC Region, Kansas": [
             "20003",  # Anderson
             "20005",  # Atchison

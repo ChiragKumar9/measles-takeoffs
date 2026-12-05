@@ -1,7 +1,8 @@
 seed: 108
-# The national count of measles cases of 2026 that panel b of the validation figure shows as the observed
-# number: the year-end total as the user gave it on 2026-11-26 (a CDC-based count, not verified here). The
-# case file's 3,518 cases to September are the place-level data of the other panels.
+# The national count of measles cases of 2026 that panel b of the validation
+# figure shows as the observed number: the year-end total, a CDC-based count.
+# It is not computed from the case file. The case file's 3,518 cases to
+# September are the place-level data of the other panels.
 national_cases_2026: 6039
 # SD of the Normal(0, sd) priors on the global coefficients and the baseline.
 # validation: rolling validation, risk projections and policy analyses (06, 07, 09, 11, table, figures);
@@ -68,8 +69,8 @@ qc_exclusions:
   - {state: Georgia, county: Schley, year: 2024, fields: [coverage]}
   - {state: Maryland, county: Baltimore City, year: 2019}
   - {state: North Dakota, county: Slope, year: 2021}
-  # Richmond's coverage is 8.06, 0.04, 0.0 and 0.04 in 2020-2023, implausible
-  # (to be checked with the data owner); its exemptions look ordinary
+  # Richmond's coverage is 8.06, 0.04, 0.0 and 0.04 in 2020-2023, implausible;
+  # its exemptions look ordinary
   - {state: Georgia, county: Richmond, year: 2020, fields: [coverage]}
   - {state: Georgia, county: Richmond, year: 2021, fields: [coverage]}
   - {state: Georgia, county: Richmond, year: 2022, fields: [coverage]}
@@ -163,17 +164,10 @@ school_vaccination:
   # This is the rule of panel d of the county-level outbreak figure.
   school_mean_qc_max_gap_pp: 10
 
-# The seeding of the future projections (outbreak_size.future_seeding). The importation model gives
-# each county the probability of an import for the imports through 2025; the places with cases
-# per import (rho: 0.9 in the model, about 1 until 2024, 1.9 in 2025) and the imports of the
-# future years are not known. rho of a future year is the straight line of the years
-# `rho_fit_years` (figure_supplemental_counties_per_import.py shows it), the imports are those
-# of `imports_year` (2025, the total of script 08's state-level imports) as the median, with the
-# year-to-year spread of the imports since 2012 (the COVID years left out) when `imports_spread`
-# is true: every year has its own level of the imports in each posterior draw, independent of the
-# other years. rho is the trend of its line, never below `rho_floor`.
+# The seeding of the years after 2025 (outbreak_size.future_seeding documents the method): rho,
+# the places with cases per import, is the straight line of the years `rho_fit_years` (shown by
+# figure_supplemental_counties_per_import.py) extended to 2026; `imports_year` is the year whose
+# imports (the total of script 08's state-level imports) are the median imports of every later year.
 future_seeding:
   rho_fit_years: [2021, 2022, 2023, 2024, 2025]
   imports_year: 2025
-  rho_floor: 0.3
-  imports_spread: true

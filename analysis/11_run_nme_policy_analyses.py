@@ -5,6 +5,7 @@ os.environ["XLA_FLAGS"] = "--xla_gpu_enable_fast_min_max=false"
 os.environ["JAX_COMPILATION_CACHE_DIR"] = "/tmp/jax_cache"
 
 import jax
+import numpy as np
 
 jax.config.update("jax_compilation_cache_dir", "/tmp/jax_cache")
 
@@ -19,12 +20,26 @@ enable_x64()
 set_host_device_count(1)
 
 from outbreak_size import adjacency
-from outbreak_size.interventions import FEATURE_COLS, build_projection_rows
+from outbreak_size.car_noncentered import (
+    require_fit_units,
+    use_saved_spatial_field,
+)
+from outbreak_size.headline_models import (
+    HEADLINE_FILE_NAME,
+    read_headline_models,
+)
+from outbreak_size.interventions import (
+    BASELINE_ONLY_BASES,
+    FEATURE_COLS,
+    INTERVENTION_BASES,
+    POLICY_SCENARIOS,
+    base_file_name,
+    build_projection_rows,
+)
 from outbreak_size.model_designs import (
     SET_COLUMNS,
     design_model,
-    read_record,
-    record_file_name,
+    training_years,
 )
 from outbreak_size.model_inputs import (
     apply_covariate_scale,
@@ -49,42 +64,60 @@ output_dir = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "outputs"
 )
 
-INTERVENTIONS = [
-    "remove_bans",
-    "ban_top_risk_states",
-    "ban_top_nme_states",
-    "ban_top_risk_counties",
-    "improve_cases_previously_counties",
-    "improve_bottom_decile_5pct",
-    "improve_bottom_decile_10pct",
-    "improve_top_risk_states_5pct",
-    "improve_top_risk_states_10pct",
-    "improve_top_risk_counties_5pct",
-    "improve_top_risk_counties_10pct",
-]
+# the interventions of script 10 (every county a strategy could treat is
+# treated; the strategies are composed from these runs afterwards); the
+# baseline scenario comes first, so that the main figure can be built before
+# the other scenarios are done
+INTERVENTIONS = INTERVENTION_BASES
+# a run can be limited to some interventions (exact names), so that the ones of
+# the main figure can be run before the supplements':
+# VAX_BASES="improve_all_5pp_resume,no_intervention" uv run analysis/11_...py
+_bases = [x for x in os.environ.get("VAX_BASES", "").split(",") if x]
+if _bases:
+    _unknown = set(_bases) - set(INTERVENTION_BASES)
+    if _unknown:
+        raise ValueError(
+            f"unknown interventions in VAX_BASES: {sorted(_unknown)}"
+        )
+    INTERVENTIONS = [x for x in INTERVENTION_BASES if x in _bases]
 
-VACCINATION_SCENARIOS = [
-    "no_change",
-    "baseline",
-    "targeted_worsening",
-    "universal_worsening",
-    "targeted_improvement",
-    "universal_improvement",
-]
+# the scenarios of the policy analyses (the baseline first)
+VACCINATION_SCENARIOS = list(POLICY_SCENARIOS)
+
+# a run can be limited to some scenarios, so that several processes share the
+# work: VAX_SCENARIOS="no_change,baseline" uv run analysis/11_...py
+_only = [x for x in os.environ.get("VAX_SCENARIOS", "").split(",") if x]
+if _only:
+    _unknown = set(_only) - set(VACCINATION_SCENARIOS)
+    if _unknown:
+        raise ValueError(
+            f"unknown scenarios in VAX_SCENARIOS: {sorted(_unknown)}"
+        )
+    VACCINATION_SCENARIOS = [x for x in VACCINATION_SCENARIOS if x in _only]
 
 FUTURE_YEARS = [2027, 2028, 2029, 2030]
+# a run can also be limited to some years, in the order given, so that processes share the years of a scenario
+# (a finished file is skipped, so give the later years to the extra process and let the main one go on from the earliest):
+# VAX_SCENARIOS=universal_improvement VAX_YEARS=2030 uv run analysis/11_...py
+_years = [int(x) for x in os.environ.get("VAX_YEARS", "").split(",") if x]
+if _years:
+    if not set(_years) <= set(FUTURE_YEARS):
+        raise ValueError(f"unknown years in VAX_YEARS: {_years}")
+    FUTURE_YEARS = _years
 
 
 if __name__ == "__main__":
     # -------------------------------------------------------------------------
-    # Step 1: the model script 07 fitted (its design is recorded next to its
-    # draws; never the choice file of 06b, which may have changed since), and
-    # the training data (the same as the main run; the scaler of
-    # each combination is fitted on it)
+    # Step 1: the model script 07 fitted (the headline statistical model, from
+    # the choice of 06b: if the choice changes, run 07 again), and the
+    # training data (the same as the main run; the scaler of each combination
+    # is fitted on it)
     # -------------------------------------------------------------------------
-    design, years = read_record(
-        os.path.join(output_dir, record_file_name(GLOBALS_PRIOR_SD))
-    )
+    design = read_headline_models(
+        os.path.join(output_dir, HEADLINE_FILE_NAME)
+    ).statistical
+    # script 07 trains on the cases through 2026
+    years = training_years(design.start_year, 2027)
     print(f"Model of script 07: {design.name}")
     print(f"  trained on {years[0]}-{years[-1]}")
     print(
@@ -115,13 +148,18 @@ if __name__ == "__main__":
     # -------------------------------------------------------------------------
 
     # posterior_samples must be saved from the main run. Load them:
-    posterior_samples = load_samples(
-        os.path.join(
-            output_dir,
-            f"posterior_samples_globals_prior_sd={GLOBALS_PRIOR_SD}.npz",
-        )
+    posterior_path = os.path.join(
+        output_dir,
+        f"posterior_samples_globals_prior_sd={GLOBALS_PRIOR_SD}.npz",
     )
+    posterior_samples = load_samples(posterior_path)
     print(f"Loaded posterior samples: {list(posterior_samples.keys())}")
+    # `mu` (the expected cases of the fitted rows) is a deterministic site of the
+    # model: Predictive must recompute it for the new rows, not take the
+    # fitted rows' values from the file
+    posterior_samples = {
+        k: v for k, v in posterior_samples.items() if k != "mu"
+    }
     # the draws belong to the recorded design: the number of pooled vaccination
     # terms must agree
     n_iv = len(SET_COLUMNS[design.covariates][0])
@@ -130,27 +168,42 @@ if __name__ == "__main__":
             f"the posterior samples have {posterior_samples['iv_global'].shape[-1]} pooled "
             f"terms but the recorded model ({design.name}) has {n_iv}: run script 07 again"
         )
-    # the draws of the spatial field are white noise (non-centred) or the
-    # field itself; predicting with the other form would redraw the field, so
-    # the model is built in the form the draws were made in
+    # the draws of a non-centred fit hold the white noise of the spatial field
+    # and the field itself. The white noise is turned into a field with the
+    # eigenvectors of the process that made the fit (their signs depend on the
+    # BLAS threads), so a model built here would get another field: the white
+    # noise is dropped and the model is built centred, on the field that was
+    # fitted (car_noncentered.use_saved_spatial_field)
+    posterior_samples = use_saved_spatial_field(posterior_samples)
     fitted_non_centered = "raw_spatial_effect_decentered" in posterior_samples
 
     # -------------------------------------------------------------------------
     # Step 3: Load intervention base datasets (the latest observed values,
     # held fixed)
     # -------------------------------------------------------------------------
+    # the rows of an intervention are those of the scenario's own 2027 (see
+    # interventions.base_file_name); a file shared by scenarios is read once
     intervention_bases = {}
     for intervention in INTERVENTIONS:
-        intervention_bases[intervention] = pl.read_csv(
-            os.path.join(output_dir, f"intervention_base_{intervention}.csv"),
-            schema_overrides={"fips": pl.String},
-        )
-        n_intervened = (
-            intervention_bases[intervention]
-            .filter(pl.col("intervention_applied"))
-            .height
-        )
-        print(f"Loaded {intervention}: {n_intervened} intervened counties")
+        for vax_scenario in VACCINATION_SCENARIOS:
+            if (
+                intervention in BASELINE_ONLY_BASES
+                and vax_scenario != "baseline"
+            ):
+                continue
+            file_name = base_file_name(intervention, vax_scenario)
+            if file_name in intervention_bases:
+                continue
+            intervention_bases[file_name] = pl.read_csv(
+                os.path.join(output_dir, file_name),
+                schema_overrides={"fips": pl.String},
+            )
+            n_intervened = (
+                intervention_bases[file_name]
+                .filter(pl.col("intervention_applied"))
+                .height
+            )
+            print(f"Loaded {file_name}: {n_intervened} intervened counties")
 
     # -------------------------------------------------------------------------
     # Step 4: Load adjacency data once
@@ -187,9 +240,59 @@ if __name__ == "__main__":
             )
 
             for intervention in INTERVENTIONS:
+                # a few interventions are run in the baseline scenario only
+                if (
+                    intervention in BASELINE_ONLY_BASES
+                    and vax_scenario != "baseline"
+                ):
+                    continue
+                out_path = os.path.join(
+                    output_dir,
+                    f"risk_projections_{intervention}_{vax_scenario}_{future_year}.npz",
+                )
+                # a file is written whole or not at all (save_samples), so one
+                # that is there and newer than everything it is computed from
+                # (the posterior draws of 07, the intervention base of 10, the
+                # scenario rows of 05) is finished: a run that was cut off
+                # continues where it stopped
+                inputs = [
+                    posterior_path,
+                    os.path.join(
+                        output_dir, base_file_name(intervention, vax_scenario)
+                    ),
+                    os.path.join(
+                        output_dir,
+                        f"projection_dataset_{vax_scenario}_{future_year}.csv",
+                    ),
+                ]
+                # the expected cases (the mean `mu` of the outbreak size given the
+                # draw: no sampling noise) of every run are saved next to the
+                # draws, in files of their own (the expected-value version of
+                # the analysis, about 100 MB a file)
+                expected_path = os.path.join(
+                    output_dir,
+                    f"expected_projections_{intervention}_{vax_scenario}_{future_year}.npz",
+                )
+                want_expected = True
+                newest_input = max(os.path.getmtime(f) for f in inputs)
+                if (
+                    os.path.exists(out_path)
+                    and os.path.getmtime(out_path) > newest_input
+                    and (
+                        not want_expected
+                        or (
+                            os.path.exists(expected_path)
+                            and os.path.getmtime(expected_path) > newest_input
+                        )
+                    )
+                ):
+                    print(f"  Skipping {intervention}: {out_path} is finished")
+                    continue
                 print(f"  Processing: {intervention}")
 
-                intervention_base = intervention_bases[intervention]
+                intervention_base = intervention_bases[
+                    base_file_name(intervention, vax_scenario)
+                ]
 
                 # Projection rows in the order of the scenario file (the
                 # order 07 fitted the spatial effects in), with the
@@ -219,6 +322,28 @@ if __name__ == "__main__":
                 # Scale features with the training rows
                 scaled = scale_covariates(
                     combined, FEATURE_COLS, pl.col("in_train") == 1
+                )
+
+                # the saved spatial field is matched to the counties by position:
+                # they must be those of the fit of 07 (the training rows, then
+                # the rows of its baseline projection) in the same order
+                require_fit_units(
+                    combined["fips"].unique(maintain_order=True).to_list(),
+                    pl.concat(
+                        [
+                            train.select("fips"),
+                            pl.read_csv(
+                                os.path.join(
+                                    output_dir,
+                                    "projection_dataset_baseline_2027.csv",
+                                ),
+                                schema_overrides={"fips": pl.String},
+                            ).select("fips"),
+                        ]
+                    )["fips"]
+                    .unique(maintain_order=True)
+                    .to_list(),
+                    f"11 {intervention} {vax_scenario} {future_year}",
                 )
 
                 # Assemble adjacency matrix for this county set
@@ -257,10 +382,6 @@ if __name__ == "__main__":
 
                 # Save predictions alongside county metadata so downstream
                 # code always knows which counties were intervened
-                out_path = os.path.join(
-                    output_dir,
-                    f"risk_projections_{intervention}_{vax_scenario}_{future_year}.npz",
-                )
                 save_samples(
                     out_path,
                     {
@@ -273,6 +394,28 @@ if __name__ == "__main__":
                         "county": proj_df["county"].to_list(),
                     },
                 )
+
+                if want_expected:
+                    # the mean outbreak size of the draw (capped at the
+                    # population, as the model caps it), in float32 (about
+                    # 100 MB a file: the cases are the integers of the draws)
+                    save_samples(
+                        expected_path,
+                        {
+                            "expected": np.asarray(
+                                pred_samples["mu"][
+                                    :, (combined["in_train"] == 0).to_jax()
+                                ],
+                                dtype=np.float32,
+                            ),
+                            "fips": proj_df["fips"].to_list(),
+                            "intervention_applied": proj_df[
+                                "intervention_applied"
+                            ].to_list(),
+                            "state": proj_df["state"].to_list(),
+                            "county": proj_df["county"].to_list(),
+                        },
+                    )
 
                 # JAX keeps every function it compiles, one per scenario here;
                 # after about 110 of them the process runs out of memory

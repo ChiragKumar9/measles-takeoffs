@@ -1,0 +1,14 @@
+{
+  "statistical": {
+    "name": "Statistical: All covariates + spatial + state-specific vaccine coefficients, trained since 2011",
+    "design": {
+      "covariates": "All covariates",
+      "spatial": true,
+      "pooled": true,
+      "start_year": 2011
+    }
+  },
+  "mechanistic": {
+    "name": "Mechanistic: MMR coverage, trained since 2011"
+  }
+}

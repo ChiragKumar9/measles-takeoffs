@@ -30,8 +30,8 @@ def clean_case_records(
         .otherwise(pl.col("year"))
     )
 
-    # set the fips for any county that is a higher level region to be the name
-    # of the county
+    # keep the rows that have a value in the 2025 sheet's `Lauren Case` column
+    # and use it as the case count
     df_2025 = df_2025.filter(pl.col("Lauren Case").is_not_null()).with_columns(
         cases=pl.col("Lauren Case")
     )

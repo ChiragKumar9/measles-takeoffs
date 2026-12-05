@@ -12,7 +12,6 @@ from outbreak_size.headline_models import (
     HEADLINE_FILE_NAME,
     ask_choice,
     candidate_table,
-    changed_tables,
     check_names,
     mechanistic_model_names,
     outcome_counts,
@@ -21,8 +20,8 @@ from outbreak_size.headline_models import (
 )
 from outbreak_size.model_designs import DESIGNS_BY_NAME
 from outbreak_size.model_selection import (
+    MEAN_GAP_COLUMN,
     SUMMARY_LABEL,
-    WEIGHTED_GAP_COLUMN,
     YEARS,
 )
 
@@ -34,34 +33,23 @@ MULTI_CHAIN = (
 )
 
 
-@pytest.fixture
-def tables(tmp_path):
-    s1 = tmp_path / "s1.csv"
-    s2 = tmp_path / "s2.csv"
-    s1.write_text("a,b\n1,2\n")
-    s2.write_text("c,d\n3,4\n")
-    return {"S1": str(s1), "S2": str(s2)}
-
-
-def write(tmp_path, tables, statistical=STATISTICAL, mechanistic=MECHANISTIC):
+def write(tmp_path, statistical=STATISTICAL, mechanistic=MECHANISTIC):
     path = str(tmp_path / HEADLINE_FILE_NAME)
-    write_headline_models(
-        path, statistical, mechanistic, "the reason", tables, "2026-11-10"
-    )
+    write_headline_models(path, statistical, mechanistic)
     return path
 
 
 # --- writing and reading the choice ---------------------------------------------
 
 
-def test_the_choice_is_read_back_as_it_was_written(tmp_path, tables):
-    headline = read_headline_models(write(tmp_path, tables))
+def test_the_choice_is_read_back_as_it_was_written(tmp_path):
+    headline = read_headline_models(write(tmp_path))
     assert headline.statistical == DESIGNS_BY_NAME[STATISTICAL]
     assert headline.mechanistic == MECHANISTIC
     assert headline.mechanistic_start_year == 2019
-    assert headline.rationale == "the reason"
-    assert headline.chosen_on == "2026-11-10"
-    assert set(headline.tables) == {"S1", "S2"}
+    # only the two models are written
+    with open(str(tmp_path / HEADLINE_FILE_NAME)) as f:
+        assert set(json.load(f)) == {"statistical", "mechanistic"}
 
 
 def test_a_missing_choice_says_which_script_makes_it(tmp_path):
@@ -70,26 +58,29 @@ def test_a_missing_choice_says_which_script_makes_it(tmp_path):
     assert "06b_choose_headline_models" in CHOOSE_SCRIPT
 
 
-def test_an_unknown_statistical_model_is_refused(tmp_path, tables):
+def test_an_unknown_statistical_model_is_refused(tmp_path):
     with pytest.raises(ValueError, match="not one of the"):
-        write(tmp_path, tables, statistical="Statistical: nothing")
+        write(tmp_path, statistical="Statistical: nothing")
 
 
-def test_only_a_single_chain_mechanistic_model_can_be_the_headline(
-    tmp_path, tables
-):
+def test_only_a_single_chain_mechanistic_model_can_be_the_headline(tmp_path):
+    # three training windows, one chain per place; the model with several
+    # chains is a sensitivity analysis and cannot be the headline
     assert len(mechanistic_model_names()) == 3
     assert MECHANISTIC in mechanistic_model_names()
-    with pytest.raises(ValueError, match="several chains"):
-        write(tmp_path, tables, mechanistic=MULTI_CHAIN)
+    assert MULTI_CHAIN not in mechanistic_model_names()
+    headline = read_headline_models(write(tmp_path))
+    assert headline.mechanistic == MECHANISTIC
+    # the window is the one the name says
+    assert headline.mechanistic_start_year == 2019
+    with pytest.raises(ValueError, match="cannot be the headline"):
+        write(tmp_path, mechanistic=MULTI_CHAIN)
     with pytest.raises(ValueError, match="cannot be the headline"):
         check_names(STATISTICAL, "Mechanistic: something else")
 
 
-def test_a_file_with_a_name_that_is_no_longer_a_model_is_refused(
-    tmp_path, tables
-):
-    path = write(tmp_path, tables)
+def test_a_file_with_a_name_that_is_not_a_model_is_refused(tmp_path):
+    path = write(tmp_path)
     with open(path) as f:
         record = json.load(f)
     record["statistical"]["name"] = "Statistical: renamed"
@@ -99,8 +90,8 @@ def test_a_file_with_a_name_that_is_no_longer_a_model_is_refused(
         read_headline_models(path)
 
 
-def test_a_recorded_design_that_changed_is_refused(tmp_path, tables):
-    path = write(tmp_path, tables)
+def test_a_design_that_does_not_match_the_model_name_is_refused(tmp_path):
+    path = write(tmp_path)
     with open(path) as f:
         record = json.load(f)
     record["statistical"]["design"]["pooled"] = not record["statistical"][
@@ -110,24 +101,6 @@ def test_a_recorded_design_that_changed_is_refused(tmp_path, tables):
         json.dump(record, f)
     with pytest.raises(AssertionError, match="not the design"):
         read_headline_models(path)
-
-
-# --- tables that changed after the choice ---------------------------------------
-
-
-def test_the_tables_of_the_choice_are_recognized_by_their_contents(
-    tmp_path, tables
-):
-    headline = read_headline_models(write(tmp_path, tables))
-    assert changed_tables(headline, tables) == []
-    with open(tables["S2"], "a") as f:
-        f.write("5,6\n")
-    assert changed_tables(headline, tables) == ["S2"]
-    # a table the choice does not mention counts as changed
-    assert changed_tables(headline, {**tables, "S9": tables["S1"]}) == [
-        "S2",
-        "S9",
-    ]
 
 
 # --- asking for a choice --------------------------------------------------------
@@ -197,8 +170,13 @@ def toy_s2():
         (OTHER, "Statistical", 0.5),
         (MECHANISTIC, "Mechanistic", 0.2),
     ):
-        row = {"Pool": pool, "Model": model, WEIGHTED_GAP_COLUMN: gap}
-        row.update({f"AUROC, 10+ (%), {y}": 80.0 + y - 2021 for y in YEARS})
+        row = {"Pool": pool, "Model": model, MEAN_GAP_COLUMN: gap}
+        row.update(
+            {
+                f"Average precision, 10+ (%), {y}": 80.0 + y - 2021
+                for y in YEARS
+            }
+        )
         rows.append(row)
     return pl.from_dicts(rows)
 
@@ -215,7 +193,7 @@ def toy_s1():
                     "AUROC, 1+ (%)": 70.0 + shift,
                     "AUROC, 5+ (%)": 71.0 + shift,
                     "AUROC, 10+ (%)": 72.0 + shift,
-                    "AUPRC, 10+ (%)": 5.0 + shift,
+                    "Average precision, 10+ (%)": 5.0 + shift,
                 }
             )
         rows.append(
@@ -226,7 +204,7 @@ def toy_s1():
                 "AUROC, 1+ (%)": 1.0,
                 "AUROC, 5+ (%)": 1.0,
                 "AUROC, 10+ (%)": 1.0,
-                "AUPRC, 10+ (%)": 1.0,
+                "Average precision, 10+ (%)": 1.0,
             }
         )
     return pl.from_dicts(rows)
@@ -235,7 +213,7 @@ def toy_s1():
 def test_the_candidates_are_listed_with_the_smallest_gap_first():
     table = candidate_table(toy_s1(), toy_s2(), "Statistical")
     assert table["Model"].to_list() == [OTHER, STATISTICAL]
-    assert table[WEIGHTED_GAP_COLUMN].to_list() == [0.5, 1.0]
+    assert table[MEAN_GAP_COLUMN].to_list() == [0.5, 1.0]
     # the S1 means are those of the window of the choice, the cases with imports
     assert table["AUROC, 5+ (%)"].to_list() == [71.0, 71.0]
     assert candidate_table(toy_s1(), toy_s2(), "Statistical", limit=1)[
@@ -243,7 +221,7 @@ def test_the_candidates_are_listed_with_the_smallest_gap_first():
     ].to_list() == [OTHER]
     mechanistic = candidate_table(toy_s1(), toy_s2(), "Mechanistic")
     assert mechanistic["Model"].to_list() == [MECHANISTIC]
-    assert f"AUROC, 10+ (%), {YEARS[0]}" in table.columns
+    assert f"Average precision, 10+ (%), {YEARS[0]}" in table.columns
 
 
 def test_the_outcome_counts_are_those_of_the_cases_including_imports():
@@ -266,38 +244,6 @@ def test_the_outcome_counts_are_those_of_the_cases_including_imports():
     assert out.height == 1
     assert out["Places scored"].item() == 3136
     assert "Places with 3+ cases" not in out.columns
-
-
-def test_a_table_written_again_after_the_choice_is_warned_about(
-    tmp_path, capsys
-):
-    from outbreak_size.headline_models import TABLE_FILES
-
-    figures = tmp_path / "figures"
-    figures.mkdir()
-    paths = {}
-    for label, name in TABLE_FILES.items():
-        (figures / name).write_text(f"{label} as chosen\n")
-        paths[label] = str(figures / name)
-    path = write(tmp_path, paths)
-    # the tables as they were: no warning
-    read_headline_models(path, fig_dir=str(figures))
-    assert "WARNING" not in capsys.readouterr().out
-    # a table that is written again: a warning that names it, and the choice
-    # is read all the same
-    (figures / TABLE_FILES["S2"]).write_text("S2 written again\n")
-    headline = read_headline_models(path, fig_dir=str(figures))
-    out = capsys.readouterr().out
-    assert headline.statistical == DESIGNS_BY_NAME[STATISTICAL]
-    assert "WARNING: S2 is not the table" in out
-    assert CHOOSE_SCRIPT in out
-    # a table that is not there cannot be compared: no warning for it
-    (figures / TABLE_FILES["S2"]).unlink()
-    read_headline_models(path, fig_dir=str(figures))
-    assert "WARNING" not in capsys.readouterr().out
-    # without fig_dir nothing is compared
-    read_headline_models(path)
-    assert capsys.readouterr().out == ""
 
 
 # --- the tables as text ---------------------------------------------------------
@@ -339,7 +285,7 @@ def test_a_model_that_cannot_be_chosen_has_no_number():
             .filter(pl.col("Pool") == "Mechanistic")
             .with_columns(
                 pl.lit(MULTI_CHAIN).alias("Model"),
-                pl.lit(0.1).alias(WEIGHTED_GAP_COLUMN),
+                pl.lit(0.1).alias(MEAN_GAP_COLUMN),
             ),
         ]
     )

@@ -23,15 +23,16 @@ Metrics of the forecast (the mean of the draws): RMSE, MAE, median fold error
 Metrics of the risk score of each place (for a model with draws, the mean of
     its draws unless another score is given): Spearman rho with the observed
     cases for the places with at least 0, 3 and 10 cases, and the AUROC and the
-    AUPRC for the outcomes "at least 1, 5, 10 and 20 cases".
+    average precision for the outcomes "at least 1, 5, 10 and 20 cases".
 Metrics of the whole predictive distribution (all the draws of a place): WIS,
     CRPS, the CRPS of log(1 + cases), the CRPS of the cases above 10, and the
     share of places whose observed count is inside the 95% interval of their
     draws.
 Metrics of the places flagged as the highest risk: the places with the highest
 10% (or 20%) of the scores are flagged, the same share for every model, a
-share fixed before the outcomes are seen. The table gives the number of places
-flagged, to compare with the number of places that have each outcome (the
+share fixed before the outcomes are seen. The table gives, for each model and level,
+the number of places flagged (fewer than the share of the places when a tie is
+left out), to compare with the number of places that have each outcome (the
 highest sensitivity is flagged / places with the outcome, the highest PPV is
 the reverse). For each outcome it gives the sensitivity, specificity, PPV and
 NPV of the flags against the cases of the year. For the cases including
@@ -39,11 +40,11 @@ imports it also gives the PPV and NPV against the places that had the outcome
 in that year or in any later validation year (the "any window" columns); the
 outbreak cases have none, because their places are those that had a case in
 the year, so a place with its first case in a later year is not among them.
-When places tie at the cutoff the flags are split among them in proportion, so
-every model flags exactly the same number of places. With the number of
-flagged places fixed, the four metrics all follow from one number, the flagged
-places that had the outcome, and rank models in the same order within a year
-and outcome.
+Places that tie in the score are all flagged or all left out, and a tie that
+crosses the cutoff is left out, so a model with ties at the cutoff (the prior
+cases of a county, most of which are zero) flags fewer places than the others.
+For a given number of flagged places the four metrics all follow from one
+number, the flagged places that had the outcome.
 
 The columns of the metrics, and what the units are:
     RMSE, MAE (the median absolute error, not the mean) and the CRPS of the
@@ -65,6 +66,7 @@ from scipy import stats
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 from outbreak_size import scoring
+from outbreak_size.flag_discordance import top_share_flags
 
 CONDITIONS = ("All cases (including imports)", "Outbreak cases (no imports)")
 # the metrics of a forecast (and the Spearman rho) are computed for the places
@@ -72,7 +74,7 @@ CONDITIONS = ("All cases (including imports)", "Outbreak cases (no imports)")
 POINT_LEVELS = (0, 3, 10)
 # the fold error is a ratio, so it needs a place with cases
 FOLD_ERROR_LEVELS = (3, 10)
-# the outcomes "at least this many cases" of the AUROC and the AUPRC
+# the outcomes "at least this many cases" of the AUROC and the average precision
 OUTCOME_LEVELS = (1, 5, 10, 20)
 # the places with at least this many cases that are counted in the table
 COUNT_LEVELS = (1, 3, 5, 10, 20)
@@ -120,7 +122,7 @@ def fold_error(predicted, observed):
     return np.maximum(ratio, 1.0 / ratio)
 
 
-def forecast_metrics(forecast, truth):
+def forecast_metrics(forecast, truth, wanted=None):
     """
     RMSE, MAE (the median absolute error), median fold error and R^2 of a
     forecast, for the places with at least each of POINT_LEVELS cases.
@@ -128,12 +130,15 @@ def forecast_metrics(forecast, truth):
     truth: [n_places] observed cases. Returns {column: value}; a level with
     no place gives NaN, and so does the R^2 of a level whose forecast or
     observed counts do not vary. Units: RMSE and MAE in cases, the fold error
-    on cases + 1 (see fold_error), R^2 in percent.
+    on cases + 1 (see fold_error), R^2 in percent. `wanted`, if given, is a
+    function of a level that says whether its columns are computed.
     """
     forecast = np.asarray(forecast, dtype=float)
     truth = np.asarray(truth, dtype=float)
     out = {}
     for level in POINT_LEVELS:
+        if wanted is not None and not wanted(level):
+            continue
         in_level = truth >= level
         f, y = forecast[in_level], truth[in_level]
         error = f - y
@@ -264,7 +269,7 @@ def subset_score(score, keep):
 
 
 def outcome_scores(score, truth, level):
-    """(AUROC, AUPRC) in percent of the score as a ranking of the places with
+    """(AUROC, average precision) in percent of the score as a ranking of the places with
     at least `level` cases; NaN for both when every place, or none, has them
     (an AUROC needs both kinds)."""
     outcome = np.asarray(truth) >= level
@@ -290,19 +295,31 @@ def point_spearman(score, truth, level):
     return float(stats.spearmanr(np.asarray(truth)[in_level], score)[0])  # type: ignore
 
 
-def flagged_column(share):
-    """The column of the number of places flagged for a `share`."""
-    return f"Places flagged, top {round(100 * share)}%"
+def flagged_count_column(level, share):
+    """The column of the number of places a model flags for the outcome "at
+    least `level` cases" and the highest `share` of the scores flagged."""
+    return f"Places flagged, {level}+, top {round(100 * share)}%"
+
+
+def flagged_counts(table):
+    """The places each model flags, from the rows of a ScoreBook table: one row
+    for each model, year and condition (the rows of the average of the years
+    are left out: they have no counts), with the columns of
+    `flagged_count_column` (the places the highest shares of the scores of each
+    level flag, a tie across the cutoff being left out)."""
+    flagged = [c for c in table.columns if c.startswith("Places flagged, ")]
+    return table.filter(
+        ~pl.col("Evaluation year").cast(pl.String).str.contains("-")
+    ).select("Model", "Evaluation year", "Condition", *flagged)
 
 
 def count_columns():
-    """The columns that count places: the places scored, those with each
-    number of cases and those flagged. They are the same for every model of a
-    year and condition."""
+    """The columns that count places: the places scored and those with each
+    number of cases. They are the same for every model of a year and condition
+    (the places flagged are not: see flagged_count_column)."""
     return [
         "Places scored",
         *[f"Places with {k}+ cases" for k in COUNT_LEVELS],
-        *[flagged_column(share) for share in TOP_SHARES],
     ]
 
 
@@ -322,27 +339,23 @@ def top_share_metrics(score, outcome, window_outcome, share):
     score: [n_places] risk score, higher is higher risk; outcome: [n_places]
     whether the place had the outcome in the year; window_outcome: whether it
     had it in the year or any later validation year (None: no "any window"
-    metrics). The number flagged is ceil(share * n_places). Places tied at the
-    cutoff are flagged in proportion (the average over every way of choosing
-    among them), so the number flagged is the same for every model. Returns
+    metrics). The places flagged are those of the highest ceil(share * n_places)
+    scores; places that tie are all in or all out, and a tie that crosses the
+    cutoff is left out (flag_discordance.top_share_flags), so the number
+    flagged can be smaller. Returns
     {(metric, any_window): value}, to name with top_share_column, for
     Sensitivity, Specificity, PPV and NPV (and PPV and NPV with any_window). A
     metric with an empty denominator is NaN.
     """
     score = np.asarray(score, dtype=float)
     n = len(score)
-    flagged = int(np.ceil(share * n))
-    cutoff = np.sort(score)[::-1][flagged - 1]
-    above = score > cutoff
-    tied = score == cutoff
-    # the share of the tied places that are flagged
-    tied_share = (flagged - above.sum()) / tied.sum()
+    flagged_places = top_share_flags(score, share)
+    flagged = int(flagged_places.sum())
 
     def counts(y):
         """(flagged with the outcome, with the outcome, without it)"""
         y = np.asarray(y, dtype=bool)
-        hits = y[above].sum() + tied_share * y[tied].sum()
-        return hits, y.sum(), n - y.sum()
+        return int(y[flagged_places].sum()), y.sum(), n - y.sum()
 
     def percent(numerator, denominator):
         return 100 * numerator / denominator if denominator > 0 else np.nan
@@ -398,7 +411,7 @@ def score_condition(
     """
     Scores one model in one year under one condition and returns the row of
     the table. truth: observed cases of the places of the condition; score: the
-    risk score of each place (AUROC, AUPRC, flags and Spearman rho); draws:
+    risk score of each place (AUROC, Average precision, flags and Spearman rho); draws:
     [n_draws, n_places] predictive draws of the same places, or None for a
     ranking without draws (which has only the ranking metrics). The metrics of
     one forecast per place use the mean of the draws (or `forecast`, see
@@ -414,7 +427,15 @@ def score_condition(
 
 
 def score_places(
-    model, year, condition, truth, score, windows, forecast, distribution
+    model,
+    year,
+    condition,
+    truth,
+    score,
+    windows,
+    forecast,
+    distribution,
+    wanted=None,
 ):
     """
     The row of the table of one model in one year under one condition, from the
@@ -423,7 +444,11 @@ def score_places(
     ranking without draws; distribution: {column: [n_places] value of every
     place} (distribution_place_values), or None. A resample of the places
     (repeating places) is scored with the same function as the places
-    themselves.
+    themselves. `wanted`, if given, is a function of a level of cases (None for
+    the scores without a level) that says whether the scores of that level are
+    computed: the bootstrap of one kind of resample needs only the columns of
+    its kind, and the others would be computed and thrown away. The columns
+    that are computed have the same values as without it.
     """
     row = {
         "Model": model,
@@ -433,17 +458,20 @@ def score_places(
     }
     for level in COUNT_LEVELS:
         row[f"Places with {level}+ cases"] = int((truth >= level).sum())
-    # how many places each flag marks: next to the places with each outcome it
-    # gives the highest sensitivity (flagged / places with the outcome) and the
-    # highest PPV (places with the outcome / flagged) that a flag can reach
-    for share in TOP_SHARES:
-        row[flagged_column(share)] = int(np.ceil(share * len(truth)))
     for level in OUTCOME_LEVELS:
+        if wanted is not None and not wanted(level):
+            continue
         level_score = score_at(score, level)
-        auroc, auprc = outcome_scores(level_score, truth, level)
+        auroc, average_precision = outcome_scores(level_score, truth, level)
         row[f"AUROC, {level}+ (%)"] = auroc
-        row[f"AUPRC, {level}+ (%)"] = auprc
+        row[f"Average precision, {level}+ (%)"] = average_precision
         for share in TOP_SHARES:
+            # how many places the flag marks: next to the places with the outcome
+            # it gives the highest sensitivity (flagged / places with the outcome)
+            # and the highest PPV (places with the outcome / flagged) it can reach
+            row[flagged_count_column(level, share)] = int(
+                top_share_flags(level_score, share).sum()
+            )
             flagged = top_share_metrics(
                 level_score,
                 truth >= level,
@@ -455,13 +483,18 @@ def score_places(
                 row[column] = float(value)
     # the Spearman rho of the risk score, the same for every row of the table
     for level in POINT_LEVELS:
+        if wanted is not None and not wanted(level):
+            continue
         row[point_column("Spearman rho", level)] = point_spearman(
             default_score(score), truth, level
         )
     if forecast is None:
         return row
-    row.update(forecast_metrics(forecast, truth))
-    row.update({name: float(np.mean(v)) for name, v in distribution.items()})
+    row.update(forecast_metrics(forecast, truth, wanted))
+    if wanted is None or wanted(None):
+        row.update(
+            {name: float(np.mean(v)) for name, v in distribution.items()}
+        )
     return row
 
 
@@ -516,7 +549,7 @@ class ScoreBook:
         all about the same places (the caller restricts the places of the
         outbreak condition to those that had a case). truth_*: the observed
         cases ([n_places]); score_*: the risk score of every place (for the
-        AUROC, the AUPRC, the flags and the Spearman rho), an array or a
+        AUROC, the Average precision, the flags and the Spearman rho), an array or a
         LevelScores (a score of its own for some levels); draws_*:
         [n_draws, n_places] predictive draws (their mean is the forecast), or
         None for a model with only a ranking; windows_all: {outcome level:
@@ -606,8 +639,12 @@ class ScoreBook:
         counts = count_columns()
         ranking = []
         for level in OUTCOME_LEVELS:
-            ranking += [f"AUROC, {level}+ (%)", f"AUPRC, {level}+ (%)"]
+            ranking += [
+                f"AUROC, {level}+ (%)",
+                f"Average precision, {level}+ (%)",
+            ]
             for share in TOP_SHARES:
+                ranking.append(flagged_count_column(level, share))
                 for metric, any_window in (
                     ("Sensitivity", False),
                     ("Specificity", False),

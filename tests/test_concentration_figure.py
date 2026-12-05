@@ -193,7 +193,8 @@ def test_the_figure_has_seven_panels_logarithmic_in_rows_one_and_three(
         "No changes in vaccination",
         "Vaccination trends continue",
     ]
-    assert legends[2][2].startswith("95% band of the simulated futures")
+    # plain legends: the bands have no legend entry of their own
+    assert len(legends[2]) == 2
     for ax in axes:
         assert ax.get_xlabel() == "Top % of counties"
     assert axes[0].get_ylabel() == "% of cases"

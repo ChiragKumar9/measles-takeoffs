@@ -235,9 +235,8 @@ def resolve_vaccination_fips(df: pl.DataFrame, data_dir: str) -> pl.DataFrame:
     return df
 
 
-# kansas data is special because it's usually at the school district level,
-# but we need it at the county level
-# So we hda it queried separately at the county level
+# Kansas data is usually at the school-district level but the analysis needs
+# the county level, so it is read from a separate county-level query
 def read_kansas_data(data_dir):
     # get all MMR coverage data
     # (sorted: the listing of a folder has no fixed order)
@@ -360,8 +359,8 @@ def read_montana_data(data_dir):
         all_vacc_cov=pl.col("all_vacc_cov").cast(pl.Float64, strict=False),
     )
 
-    # since we can't really QC this data, we want to remove any places that have
-    # mmr cov equal to 0, since that's probably a data error
+    # this data cannot be checked against another source, so places with an
+    # MMR coverage of exactly 0 are removed as likely data errors
     montana = montana.filter(pl.col("MMR_cov") > 0)
     montana = montana.filter(pl.col("all_vacc_cov") > 0)
 
@@ -1091,8 +1090,7 @@ def expand_pooled_rows(df, value_columns):
 
 
 # Mapping of 2-digit state FIPS codes to full state names for the target
-# states: the 13 whose state values are in state_level_coverages.csv, then
-# Hawaii and Mississippi, whose state values are the CDC's
+# states whose counties are filled from the CDC's state-level values
 _TARGET_STATE_FIPS_TO_NAME = {
     "41": "Oregon",
     "32": "Nevada",
@@ -1316,8 +1314,7 @@ def impute_from_state_level_coverages(
     the CDC's state-level values for the year, else those of the state's
     nearest year (the earlier one at a tie). A CDC field that is missing in a
     year is filled from the nearest year that has it. The CDC's state series
-    is the only source of state values (the earlier curated file of 13 states
-    is no longer used).
+    is the only source of state values.
 
     This operates on and returns a COPY of vaccination_data. The original is
     not modified.

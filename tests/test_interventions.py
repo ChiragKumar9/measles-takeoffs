@@ -5,19 +5,26 @@ import pytest
 
 from outbreak_size.interventions import (
     FEATURE_COLS,
-    apply_ban,
-    bottom_decile_fips,
+    base_file_name,
     build_projection_rows,
     change_summary,
-    counties_with_case_history,
+    costs_file_name,
     coverage_change_fit,
+    coverage_gain,
+    coverage_gain_to,
+    lowest_coverage_order,
+    national_dose_budgets,
+    nme_county_order,
+    nme_state_order,
+    previous_outbreak_order,
     raise_coverage,
-    remove_bans,
+    raise_to,
+    risk_county_order,
+    risk_state_order,
     state_coverage_changes,
     states_with_exemptions,
     top_exemption_states,
-    top_ranked,
-    top_risk_counties,
+    walk_ranked_list,
 )
 
 FIPS = ["01001", "01003", "01005", "01007"]
@@ -48,31 +55,33 @@ def intervention_base(applied):
     )
 
 
-def test_remove_bans_adds_the_change_to_the_intervened_counties_only():
+def test_a_delta_intervention_adds_the_change_to_the_intervened_counties_only():
     rows = build_projection_rows(
         scenario_rows(),
         intervention_base({"01003", "01005"}),
-        "remove_bans",
+        "improve_all_5pp_resume",
     )
     assert rows["estimated_mmr_cov"].to_list() == [1.0, 2.0 + 4, 3.0 + 4, 4.0]
     assert rows["nonmed_exempt_pct"].to_list() == [1.0, 2.0 - 2, 3.0 - 2, 4.0]
     assert rows["intervention_applied"].to_list() == [False, True, True, False]
 
 
-def test_remove_bans_keeps_the_other_columns():
+def test_a_delta_intervention_keeps_the_other_columns():
     rows = build_projection_rows(
-        scenario_rows(), intervention_base({"01003"}), "remove_bans"
+        scenario_rows(), intervention_base({"01003"}), "improve_all_5pp_resume"
     )
     assert rows["med_exempt_pct"].to_list() == [1.0, 2.0, 3.0, 4.0]
     assert rows["log_income"].to_list() == [1.0, 2.0, 3.0, 4.0]
 
 
-def test_remove_bans_stays_within_0_and_100():
+def test_a_delta_intervention_stays_within_0_and_100():
     base = intervention_base({"01001", "01003"}).with_columns(
         mmr_cov_delta=pl.Series([200.0, 0.0, 0.0, 0.0]),
         nme_delta=pl.Series([0.0, -50.0, 0.0, 0.0]),
     )
-    rows = build_projection_rows(scenario_rows(), base, "remove_bans")
+    rows = build_projection_rows(
+        scenario_rows(), base, "improve_all_5pp_resume"
+    )
     assert rows["estimated_mmr_cov"][0] == 100.0
     assert rows["nonmed_exempt_pct"][1] == 0.0
 
@@ -132,52 +141,12 @@ def test_rows_stay_in_the_order_of_the_scenario_file():
 
 
 def test_no_intervened_county_changes_nothing():
-    for name in ("remove_bans", "ban_top_risk_states"):
+    for name in ("improve_all_5pp_resume", "ban_top_risk_states"):
         rows = build_projection_rows(
             scenario_rows(), intervention_base(set()), name
         )
         assert rows.drop("intervention_applied").equals(scenario_rows())
         assert not rows["intervention_applied"].any()
-
-
-# --- a nonmedical exemption ban ---------------------------------------------
-
-
-def ban_rows():
-    return pl.DataFrame(
-        {
-            "fips": ["a", "b", "c"],
-            "estimated_mmr_cov": [90.0, 95.0, 99.0],
-            "nonmed_exempt_pct": [4.0, 2.0, 5.0],
-            "target": [True, False, True],
-        }
-    )
-
-
-def test_a_ban_removes_the_exemption_and_raises_coverage():
-    out = apply_ban(ban_rows(), "target", slope=0.5, intercept=1.0)
-    # coverage + slope * old exemption + intercept, only where targeted
-    assert out["estimated_mmr_cov"].to_list() == [
-        90 + 0.5 * 4 + 1,
-        95.0,
-        100.0,
-    ]
-    assert out["nonmed_exempt_pct"].to_list() == [0.0, 2.0, 0.0]
-    assert out["intervention_applied"].to_list() == [True, False, True]
-
-
-def test_a_ban_keeps_coverage_within_0_and_100():
-    out = apply_ban(ban_rows(), "target", slope=10.0, intercept=0.0)
-    assert out["estimated_mmr_cov"][2] == 100.0  # 99 + 50 clipped
-    out = apply_ban(ban_rows(), "target", slope=-10.0, intercept=0.0)
-    assert out["estimated_mmr_cov"][0] == 50.0
-    assert out["estimated_mmr_cov"][2] == 49.0
-
-
-def test_a_ban_with_no_target_changes_nothing():
-    rows = ban_rows().with_columns(target=pl.lit(False))
-    out = apply_ban(rows, "target", slope=0.5, intercept=1.0)
-    assert out.drop("intervention_applied").equals(rows)
 
 
 # --- coverage change after a ban ---------------------------------------------
@@ -383,113 +352,6 @@ def policy_base(rows):
     )
 
 
-def policy_vaccinations(rows):
-    """rows: (state, county, year, nonmedical exemption rate)"""
-    return pl.DataFrame(
-        rows,
-        schema={
-            "state": pl.String,
-            "county": pl.String,
-            "year": pl.Int64,
-            "nonmed_exempt_pct": pl.Float64,
-        },
-        orient="row",
-    )
-
-
-def removed(base, vaccinations, bans={"CA": 2016, "ME": 2021}):
-    return remove_bans(base, vaccinations, bans, slope=0.5, intercept=1.0)
-
-
-def test_remove_bans_intervention_restores_the_pre_ban_exemption(capsys):
-    """California banned in 2016 with 4% and 2% exemption in counties a and b
-    the year before: the ban is assumed to have added 0.5 * 4 + 1 = 3 and
-    0.5 * 2 + 1 = 2 points of coverage, which are taken off again."""
-    base = policy_base(
-        [
-            ("06001", "CA", "a", 90.0, 0.0),
-            ("06003", "CA", "b", 90.0, 0.0),
-            ("48001", "TX", "c", 80.0, 3.0),
-        ]
-    )
-    vaccinations = policy_vaccinations(
-        [
-            ("CA", "a", 2015, 4.0),
-            ("CA", "b", 2015, 2.0),
-            ("CA", "a", 2016, 0.0),
-        ]
-    )
-    out = removed(base, vaccinations)
-    assert out["estimated_mmr_cov"].to_list() == [87.0, 88.0, 80.0]
-    assert out["nonmed_exempt_pct"].to_list() == [4.0, 2.0, 3.0]
-    assert out["mmr_cov_delta"].to_list() == [-3.0, -2.0, 0.0]
-    assert out["nme_delta"].to_list() == [4.0, 2.0, 0.0]
-    applied = dict(zip(out["county"], out["intervention_applied"]))
-    assert applied["a"] and applied["b"] and not applied["c"]
-    # Maine banned in 2021 and the data have no 2020 rows for it
-    assert "no pre-ban data for ME in 2020" in capsys.readouterr().out
-
-
-def test_remove_bans_intervention_covers_every_state_with_a_ban():
-    """California (banned 2016) and New York (2019) each go back to their own
-    pre-ban year: 0.5 * 4 + 1 = 3 points off in California and 0.5 * 6 + 1 =
-    4 in New York."""
-    base = policy_base(
-        [
-            ("06001", "CA", "a", 90.0, 0.0),
-            ("36001", "NY", "n", 90.0, 0.0),
-            ("48001", "TX", "c", 80.0, 3.0),
-        ]
-    )
-    vaccinations = policy_vaccinations(
-        [("CA", "a", 2015, 4.0), ("NY", "n", 2018, 6.0)]
-    )
-    out = removed(base, vaccinations, {"CA": 2016, "NY": 2019})
-    assert out["estimated_mmr_cov"].to_list() == [87.0, 86.0, 80.0]
-    assert out["nonmed_exempt_pct"].to_list() == [4.0, 6.0, 3.0]
-    assert out["intervention_applied"].to_list() == [True, True, False]
-
-
-def test_remove_bans_intervention_leaves_counties_without_a_pre_ban_rate():
-    base = policy_base(
-        [("06001", "CA", "a", 90.0, 0.0), ("06099", "CA", "z", 91.0, 0.0)]
-    )
-    vaccinations = policy_vaccinations([("CA", "a", 2015, 4.0)])
-    out = removed(base, vaccinations, {"CA": 2016})
-    assert out["estimated_mmr_cov"].to_list() == [87.0, 91.0]
-    assert out["nonmed_exempt_pct"].to_list() == [4.0, 0.0]
-
-
-def test_remove_bans_intervention_stays_within_0_and_100():
-    base = policy_base([("06001", "CA", "a", 2.0, 0.0)])
-    vaccinations = policy_vaccinations([("CA", "a", 2015, 50.0)])
-    out = removed(base, vaccinations, {"CA": 2016})
-    assert out["estimated_mmr_cov"].to_list() == [0.0]
-
-
-def test_remove_bans_intervention_keeps_the_order_of_the_counties():
-    base = policy_base(
-        [
-            ("06003", "CA", "b", 90.0, 0.0),
-            ("48001", "TX", "c", 80.0, 3.0),
-            ("06001", "CA", "a", 90.0, 0.0),
-        ]
-    )
-    vaccinations = policy_vaccinations(
-        [("CA", "a", 2015, 4.0), ("CA", "b", 2015, 2.0)]
-    )
-    out = removed(base, vaccinations, {"CA": 2016})
-    assert out["county"].to_list() == ["b", "c", "a"]
-
-
-def test_top_ranked_takes_the_highest_ranks():
-    frame = pl.DataFrame(
-        {"state": ["a", "b", "c", "d"], "rank": [3.0, 1.0, 4.0, 2.0]}
-    )
-    assert top_ranked(frame, "rank", "state", 2) == ["c", "a"]
-    assert top_ranked(frame, "rank", "state", 10) == ["c", "a", "d", "b"]
-
-
 def test_states_with_exemptions_leaves_out_banned_and_exemption_free_states():
     base = policy_base(
         [
@@ -504,15 +366,17 @@ def test_states_with_exemptions_leaves_out_banned_and_exemption_free_states():
 
 
 def test_top_exemption_states_weights_counties_by_children_under_5():
-    """A state's rate is its counties' rates weighted by their fraction of
-    population under 5. A has (10 * 0.1 + 0 * 0.1) / 0.2 = 5; B has
-    (8 * 0.1 + 0 * 0.3) / 0.4 = 2; C has 3. An unweighted average would put B
-    (4) above C (3), so the order tells the two apart."""
+    """A state's rate is its counties' rates weighted by their number of
+    children under 5 (population times the fraction under 5). The children are
+    A 100 and 100, B 100 and 300, C 500: A has (10 * 100 + 0 * 100) / 200 = 5;
+    B has (8 * 100 + 0 * 300) / 400 = 2; C has 3. An unweighted average would
+    put B (4) above C (3), so the order tells the two apart."""
     base = pl.DataFrame(
         {
             "state": ["A", "A", "B", "B", "C"],
             "nonmed_exempt_pct": [10.0, 0.0, 8.0, 0.0, 3.0],
-            "fraction_under_5": [0.1, 0.1, 0.1, 0.3, 0.5],
+            "pop": [1000.0, 1000.0, 1000.0, 3000.0, 5000.0],
+            "fraction_under_5": [0.1] * 5,
         }
     )
     assert top_exemption_states(base, 3) == ["A", "C", "B"]
@@ -541,52 +405,214 @@ def risk_problem():
     return risk, base
 
 
-def test_top_risk_counties_skip_banned_and_exemption_free_counties():
+def test_risk_counties_skip_banned_and_exemption_free_counties_highest_first():
     risk, base = risk_problem()
-    fips, n_top, n_total, n_eligible = top_risk_counties(risk, base, ["CA"])
-    assert (n_top, n_total) == (2, 20)  # 10% of all 20 counties
-    assert n_eligible == 17  # not the 2 banned counties or the one with 0%
-    assert fips == ["17", "16"]
+    order = risk_county_order(risk, base, ["CA"])
+    # not the 2 banned counties (19, 20) or the one with 0% (18): 17 remain
+    assert len(order) == 17
+    assert order[:3] == ["17", "16", "15"] and order[-1] == "01"
 
 
-def test_top_risk_counties_takes_all_eligible_when_there_are_fewer():
+def test_risk_counties_of_a_campaign_list_every_county():
     risk, base = risk_problem()
-    base = base.with_columns(
-        nonmed_exempt_pct=pl.when(pl.col("fips") == "01")
-        .then(1.0)
-        .otherwise(0.0)
+    order = risk_county_order(risk, base, ["CA"], ban_eligible_only=False)
+    # all 20 counties, the banned (19, 20) and exemption-free (18) ones too
+    assert len(order) == 20 and set(order) == set(base["fips"].to_list())
+    assert order[:3] == ["20", "19", "18"] and order[-1] == "01"
+
+
+def test_risk_counties_with_the_same_rank_are_ordered_by_fips():
+    risk = pl.DataFrame(
+        {"fips": ["03", "01", "02"], "unconditioned_count_rank": [5.0] * 3}
     )
-    fips, n_top, _, n_eligible = top_risk_counties(risk, base, ["CA"])
-    assert (n_top, n_eligible) == (2, 1)
-    assert fips == ["01"]
-
-
-def test_counties_with_case_history_have_3_cases_in_one_year():
-    """The threshold counts a single year, and is inclusive; a county with no
-    fips gets it from its name (Autauga, Alabama is 01001)."""
-    cases = pl.DataFrame(
+    base = pl.DataFrame(
         {
-            "county": ["x", "x", "y", "Autauga", "z"],
-            "state": ["A", "A", "A", "Alabama", "A"],
-            "fips": ["01001x", "01001x", "01003y", None, "01005z"],
-            "cases": [3, 3, 2, 4, 1],
+            "fips": ["03", "01", "02"],
+            "state": ["TX"] * 3,
+            "nonmed_exempt_pct": [1.0] * 3,
         }
     )
-    assert sorted(counties_with_case_history(cases)) == ["01001", "01001x"]
-    assert sorted(counties_with_case_history(cases, min_cases=2)) == [
+    assert risk_county_order(risk, base, []) == ["01", "02", "03"]
+
+
+def test_risk_counties_can_be_ordered_by_another_rank_column_ties_by_fips():
+    # the count rank puts "03" first, the incidence rank "02" (tied with "01")
+    risk = pl.DataFrame(
+        {
+            "fips": ["03", "01", "02"],
+            "unconditioned_count_rank": [9.0, 2.0, 5.0],
+            "unconditioned_incidence_rank": [1.0, 7.0, 7.0],
+        }
+    )
+    base = pl.DataFrame(
+        {
+            "fips": ["03", "01", "02"],
+            "state": ["TX"] * 3,
+            "nonmed_exempt_pct": [1.0] * 3,
+        }
+    )
+    assert risk_county_order(risk, base, []) == ["03", "02", "01"]
+    assert risk_county_order(
+        risk, base, [], "unconditioned_incidence_rank"
+    ) == ["01", "02", "03"]
+
+
+def test_nme_counties_skip_banned_states_and_zero_rates_highest_rate_first():
+    base = pl.DataFrame(
+        {
+            "fips": ["05", "02", "03", "01", "04"],
+            "state": ["CA", "TX", "TX", "TX", "OH"],
+            "nonmed_exempt_pct": [9.0, 3.0, 7.0, 3.0, 0.0],
+        }
+    )
+    # CA is banned, OH has no exemptions; 03 first, then 01 and 02 tied (by fips)
+    assert nme_county_order(base, ["CA"]) == ["03", "01", "02"]
+
+
+def test_risk_states_are_the_eligible_ones_highest_rank_first_ties_by_name():
+    base = policy_base(
+        [
+            ("1", "CA", "a", 90.0, 5.0),  # banned
+            ("2", "TX", "b", 90.0, 0.0),  # no exemptions anywhere
+            ("3", "OH", "c", 90.0, 2.0),
+            ("4", "AZ", "d", 90.0, 2.0),
+            ("5", "UT", "e", 90.0, 2.0),
+        ]
+    )
+    state_risk = pl.DataFrame(
+        {
+            "state": ["CA", "TX", "OH", "AZ", "UT"],
+            "unconditioned_risk_rank": [9.0, 8.0, 3.0, 3.0, 7.0],
+        }
+    )
+    assert risk_state_order(state_risk, base, ["CA"]) == ["UT", "AZ", "OH"]
+
+
+def test_nme_states_leave_out_banned_states_and_keep_the_weighted_order():
+    base = pl.DataFrame(
+        {
+            "state": ["A", "A", "B", "B", "C"],
+            "nonmed_exempt_pct": [10.0, 0.0, 8.0, 0.0, 3.0],
+            "pop": [1000.0, 1000.0, 1000.0, 3000.0, 5000.0],
+            "fraction_under_5": [0.1] * 5,
+        }
+    )
+    # the weighted rates of test_top_exemption_states: A 5, B 2, C 3
+    assert nme_state_order(base, []) == ["A", "C", "B"]
+    assert nme_state_order(base, ["A"]) == ["C", "B"]
+
+
+def test_lowest_coverage_order_breaks_ties_by_fips():
+    base = policy_base(
+        [
+            ("3", "A", "c", 80.0, 1.0),
+            ("1", "A", "a", 90.0, 1.0),
+            ("2", "A", "b", 80.0, 1.0),
+        ]
+    )
+    assert lowest_coverage_order(base) == ["2", "3", "1"]
+
+
+def test_previous_outbreaks_are_counties_with_3_cases_in_a_year_most_first():
+    """The threshold counts a single year and is inclusive; a county with no
+    fips gets it from its name (Autauga, Alabama is 01001); a row naming no
+    single county is left out, and so is a county that is not in `fips`;
+    the highest number of cases in a year comes first, ties by fips."""
+    cases = pl.DataFrame(
+        {
+            "county": ["x", "x", "y", "Autauga", "z", "A, B", "w"],
+            "state": ["A", "A", "A", "Alabama", "A", "Alabama", "A"],
+            "fips": ["01005", "01005", "01003", None, "01007", None, "01009"],
+            "cases": [3, 3, 2, 4, 9, 7, 3],
+        }
+    )
+    fips = ["01001", "01003", "01005", "01007"]
+    assert previous_outbreak_order(cases, fips) == ["01007", "01001", "01005"]
+    assert previous_outbreak_order(cases, fips, min_cases=2) == [
+        "01007",
         "01001",
-        "01001x",
-        "01003y",
+        "01005",
+        "01003",
     ]
 
 
-def test_bottom_decile_is_the_counties_at_or_below_the_10th_percentile():
-    base = policy_base(
-        [(f"{i}", "A", f"c{i}", 80.0 + i, 1.0) for i in range(10)]
+def test_previous_outbreaks_can_be_ordered_by_cases_per_person_ties_by_fips():
+    """01007 has the most cases (9) but 10,000 people: 9e-4 per person; 01001
+    has 4 cases in 1,000 people: 4e-3; 01003 and 01005 have 3 in 1,000: 3e-3."""
+    cases = pl.DataFrame(
+        {
+            "county": ["a", "b", "c", "d"],
+            "state": ["A"] * 4,
+            "fips": ["01007", "01001", "01005", "01003"],
+            "cases": [9, 4, 3, 3],
+        }
     )
-    fips, threshold = bottom_decile_fips(base)
-    assert threshold == 81.0
-    assert fips == ["0", "1"]
+    fips = ["01001", "01003", "01005", "01007"]
+    population = {
+        "01001": 1000.0,
+        "01003": 1000.0,
+        "01005": 1000.0,
+        "01007": 10000.0,
+    }
+    assert previous_outbreak_order(cases, fips) == [
+        "01007",
+        "01001",
+        "01003",
+        "01005",
+    ]
+    # per person: 01001 (4e-3), then 01003 and 01005 tied (3e-3, by fips), then 01007
+    assert previous_outbreak_order(cases, fips, population=population) == [
+        "01001",
+        "01003",
+        "01005",
+        "01007",
+    ]
+
+
+def test_national_dose_budgets_are_two_doses_per_child_of_the_share():
+    """cohort 100 + 300 = 400 children; 10% of them = 40 children; +5 points
+    for them = 2 children, 2 doses each = 4 doses; +1 point = 0.8."""
+    budgets = national_dose_budgets([100, 300], points=(1, 5), share=0.1)
+    assert budgets == pytest.approx({1: 0.8, 5: 4.0})
+
+
+def test_coverage_gains_stay_within_100():
+    assert list(coverage_gain([50.0, 98.0, 100.0], 5.0)) == [5.0, 2.0, 0.0]
+    assert list(coverage_gain_to([50.0, 95.0, 99.0], 95.0)) == [45.0, 0.0, 0.0]
+
+
+def test_walk_treats_whole_units_then_part_of_the_next_one():
+    shares, spent = walk_ranked_list(
+        ["a", "b", "c"], {"a": 10.0, "b": 20.0, "c": 30.0}, 40.0, False
+    )
+    assert shares == {"a": 1.0, "b": 1.0, "c": pytest.approx(10 / 30)}
+    assert spent == 40.0
+
+
+def test_walk_with_whole_units_stops_before_the_unit_that_does_not_fit():
+    shares, spent = walk_ranked_list(
+        ["a", "b", "c"], {"a": 10.0, "b": 20.0, "c": 30.0}, 40.0, True
+    )
+    assert shares == {"a": 1.0, "b": 1.0}
+    assert spent == 30.0
+    assert walk_ranked_list(["a"], {"a": 10.0}, 5.0, True) == ({}, 0.0)
+
+
+def test_walk_skips_free_units_and_never_records_a_zero_share():
+    shares, spent = walk_ranked_list(
+        ["free", "a", "b"], {"free": 0.0, "a": 10.0, "b": 5.0}, 10.0, False
+    )
+    # the budget is spent exactly by a: b gets no (zero) share
+    assert shares == {"a": 1.0}
+    assert spent == 10.0
+
+
+def test_walk_spends_less_when_the_list_runs_out():
+    shares, spent = walk_ranked_list(
+        ["a", "b"], {"a": 1.0, "b": 2.0}, 100.0, False
+    )
+    assert shares == {"a": 1.0, "b": 1.0}
+    assert spent == 3.0
 
 
 def test_raise_coverage_adds_points_within_0_and_100_to_the_targets():
@@ -601,6 +627,19 @@ def test_raise_coverage_adds_points_within_0_and_100_to_the_targets():
     assert out["estimated_mmr_cov"].to_list() == [95.0, 100.0, 50.0]
     assert out["intervention_applied"].to_list() == [True, True, False]
     assert out["nonmed_exempt_pct"].to_list() == [1.0, 1.0, 1.0]
+
+
+def test_raise_to_lifts_only_the_coverage_below_the_level_of_the_targets():
+    base = policy_base(
+        [
+            ("1", "A", "a", 90.0, 1.0),
+            ("2", "A", "b", 97.0, 1.0),
+            ("3", "A", "c", 50.0, 1.0),
+        ]
+    )
+    out = raise_to(base, pl.col("fips").is_in(["1", "2"]), 95.0)
+    assert out["estimated_mmr_cov"].to_list() == [95.0, 97.0, 50.0]
+    assert out["intervention_applied"].to_list() == [True, True, False]
 
 
 def summary_problem():
@@ -646,3 +685,532 @@ def test_change_summary_overall_is_one_row():
     assert row["n_counties"] == 3  # not county d
     assert row["avg_cov_change"] == 3.0  # (5 + 3 + 1) / 3
     assert (row["min_cov_change"], row["max_cov_change"]) == (1.0, 5.0)
+
+
+def test_a_resume_variant_adds_the_change_to_the_scenario_values_of_the_intervened_counties():
+    from outbreak_size.interventions import resume_name
+
+    rows = build_projection_rows(
+        scenario_rows(),
+        intervention_base({"01003", "01005"}),
+        resume_name("improve_all_5pp"),
+    )
+    # the scenario's coverage and exemption of every county, and the change of the
+    # base (+4, -2) only where the intervention is applied: the scenario's trend
+    # is not frozen
+    assert rows["estimated_mmr_cov"].to_list() == [1.0, 2.0 + 4, 3.0 + 4, 4.0]
+    assert rows["nonmed_exempt_pct"].to_list() == [1.0, 2.0 - 2, 3.0 - 2, 4.0]
+    assert rows["intervention_applied"].to_list() == [False, True, True, False]
+
+
+def test_with_deltas_is_the_change_an_intervention_makes():
+    from outbreak_size.interventions import with_deltas
+
+    before = intervention_base(set())
+    after = before.with_columns(
+        estimated_mmr_cov=pl.Series([50.0, 55.0, 52.0, 53.0]),
+        nonmed_exempt_pct=pl.Series([50.0, 0.0, 52.0, 53.0]),
+    )
+    out = with_deltas(after, before)
+    assert out["mmr_cov_delta"].to_list() == [0.0, 4.0, 0.0, 0.0]
+    assert out["nme_delta"].to_list() == [0.0, -51.0, 0.0, 0.0]
+    with pytest.raises(ValueError):
+        with_deltas(after.reverse(), before)
+
+
+def test_the_bases_of_the_policy_analyses_are_resume_variants_run_where_they_are_needed():
+    from outbreak_size.interventions import (
+        BASELINE_ONLY_BASES,
+        INTERVENTION_BASES,
+        MAIN_BASES,
+        PROPORTIONAL_BASES,
+        RESUME_SUFFIX,
+        SIZE_BASES,
+    )
+
+    # main: 3 campaigns that also lower the exemptions, and their uniform comparators (the same
+    # increase everywhere) for the benchmark of 8 cases, for 10% of the residents and for the same
+    # number of counties, in every scenario; the supplements, in the baseline scenario only: the
+    # exemptions in proportion (the 3 campaigns) and the uniform comparators of 5% and 20% of the residents
+    assert (len(MAIN_BASES), len(PROPORTIONAL_BASES), len(SIZE_BASES)) == (
+        12,
+        3,
+        6,
+    )
+    assert (
+        len(set(INTERVENTION_BASES))
+        == len(INTERVENTION_BASES)
+        == 2 + 12 + 3 + 6
+    )
+    for name in [*MAIN_BASES, *PROPORTIONAL_BASES]:
+        assert name.endswith(RESUME_SUFFIX)
+    assert not set(MAIN_BASES) & BASELINE_ONLY_BASES
+    assert BASELINE_ONLY_BASES == {*PROPORTIONAL_BASES, *SIZE_BASES}
+
+
+def test_a_campaign_raises_a_scenarios_own_coverage_by_the_points():
+    # a scenario whose 2027 coverage is not the baseline's: the base of +5 pp is
+    # built from the scenario's rows, so every county gains exactly 5 points
+    # (kept within 100) over the scenario, whatever the baseline has
+    scenario = scenario_rows().with_columns(
+        estimated_mmr_cov=pl.Series([50.0, 80.0, 97.0, 100.0])
+    )
+    base = raise_coverage(scenario, pl.lit(True), 5.0)
+    rows = build_projection_rows(scenario, base, "improve_all_5pp")
+    gain = (
+        rows["estimated_mmr_cov"] - scenario["estimated_mmr_cov"]
+    ).to_list()
+    assert gain == [5.0, 5.0, 3.0, 0.0]
+
+
+def test_base_files_are_per_scenario_only_where_the_scenario_matters():
+    from outbreak_size.interventions import campaign_name, comparator_name
+
+    assert (
+        base_file_name(campaign_name(5, "link"))
+        == "intervention_base_link_improve_all_5pp_resume.csv"
+    )
+    assert (
+        base_file_name(campaign_name(5, "link"), "targeted_worsening")
+        == "intervention_base_link_improve_all_5pp_resume__targeted_worsening.csv"
+    )
+    assert (
+        base_file_name(comparator_name(3, exemptions="link"), "no_change")
+        == "intervention_base_link_uniform_pp_3pp_resume__no_change.csv"
+    )
+    # shared by every scenario, or run in the baseline only
+    for name in [
+        "no_intervention",
+        campaign_name(5, "prop"),
+    ]:
+        assert (
+            base_file_name(name, "no_change")
+            == f"intervention_base_{name}.csv"
+        )
+    assert costs_file_name() == "intervention_county_costs.csv"
+    assert (
+        costs_file_name("no_change")
+        == "intervention_county_costs__no_change.csv"
+    )
+
+
+def test_the_placebo_changes_nothing_in_any_scenario_year():
+    from outbreak_size.interventions import PLACEBO, with_deltas
+
+    scenario = scenario_rows().with_columns(
+        estimated_mmr_cov=pl.Series([50.0, 80.0, 97.0, 100.0])
+    )
+    base = with_deltas(raise_coverage(scenario, pl.lit(True), 0.0), scenario)
+    rows = build_projection_rows(scenario, base, PLACEBO)
+    assert rows.drop("intervention_applied").equals(scenario)
+    assert rows["intervention_applied"].all()
+    assert (
+        base_file_name(PLACEBO, "targeted_worsening")
+        == f"intervention_base_{PLACEBO}.csv"
+    )
+
+
+# --- the strategies of the policy figure: whole units, uniform comparators, doses ---
+
+
+def test_walk_whole_units_stops_at_the_prefix_closest_to_the_target():
+    from outbreak_size.interventions import walk_whole_units
+
+    residents = {"a": 40.0, "b": 30.0, "c": 20.0, "d": 10.0}
+    # 40, 70, 90, 100: closest to 85 is 90 (the third), closest to 60 is 70
+    assert walk_whole_units(["a", "b", "c", "d"], residents, 85) == [
+        "a",
+        "b",
+        "c",
+    ]
+    assert walk_whole_units(["a", "b", "c", "d"], residents, 60) == ["a", "b"]
+    # a tie (55 is as far from 40 as from 70) goes to fewer units
+    assert walk_whole_units(["a", "b", "c", "d"], residents, 55) == ["a"]
+    # always at least one unit, and never more than the list
+    assert walk_whole_units(["a", "b"], residents, 0) == ["a"]
+    assert walk_whole_units(["a", "b"], residents, 1e9) == ["a", "b"]
+
+
+def test_a_state_that_overshoots_more_than_stopping_before_it_falls_short_is_dropped():
+    from outbreak_size.interventions import walk_whole_units
+
+    # target 100: after the first two states 70; the third (200) would reach 270,
+    # 170 over, against 30 short without it -> stop before it, and do not go on
+    # to the fourth state, although it would fit
+    residents = {"s1": 50.0, "s2": 20.0, "s3": 200.0, "s4": 25.0}
+    assert walk_whole_units(["s1", "s2", "s3", "s4"], residents, 100) == [
+        "s1",
+        "s2",
+    ]
+    # a crossing state that lands closer is taken: 70 + 25 = 95 vs 70
+    residents["s3"] = 25.0
+    assert walk_whole_units(["s1", "s2", "s3", "s4"], residents, 100) == [
+        "s1",
+        "s2",
+        "s3",
+    ]
+
+
+def test_walk_whole_units_skips_units_with_nothing_to_treat():
+    from outbreak_size.interventions import walk_whole_units
+
+    residents = {"a": 0.0, "b": 10.0, "c": 0.0, "d": 10.0}
+    assert walk_whole_units(["a", "b", "c", "d"], residents, 20) == ["b", "d"]
+    assert walk_whole_units(["a", "c"], residents, 20) == []
+
+
+def test_select_strategies_treats_whole_counties_and_whole_states():
+    from outbreak_size.interventions import select_strategies
+
+    fips = ["1", "2", "3", "4", "5", "6"]
+    states = ["A", "A", "B", "B", "C", "C"]
+    pop = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+    open_ = [1, 1, 1, 0, 1, 1]  # county 4 cannot be treated
+    measure = [p * o for p, o in zip(pop, open_)]
+    shares = select_strategies(
+        {"list": ["6", "5", "4", "3", "2", "1"]},
+        {"states": ["B", "C", "A"]},
+        fips,
+        states,
+        measure,
+        target=110,
+    )
+    # the county list: 60, 110 -> exactly the target after two counties
+    assert shares["list"].tolist() == [0, 0, 0, 0, 1, 1]
+    # state B has 30 treatable residents (county 4 is closed), then C has 110: B alone
+    # is 80 short of 110, B and C are 30 over -> take both; adding A (170) is 60 over
+    assert shares["states"].tolist() == [
+        0,
+        0,
+        1,
+        0,
+        1,
+        1,
+    ]  # county 4 is not treated
+
+
+def test_the_same_number_of_counties_counts_each_open_county_once():
+    from outbreak_size.interventions import select_strategies
+
+    fips = ["1", "2", "3", "4", "5"]
+    states = ["A", "A", "A", "B", "B"]
+    open_ = [1.0, 0.0, 1.0, 1.0, 1.0]
+    shares = select_strategies(
+        {"list": ["2", "1", "3", "4", "5"]},
+        {"states": ["A", "B"]},
+        fips,
+        states,
+        open_,
+        target=3,
+    )
+    assert shares["list"].tolist() == [
+        1,
+        0,
+        1,
+        1,
+        0,
+    ]  # the closed county 2 is skipped
+    # state A has 2 open counties, B has 2: 2 is 1 away from 3, 4 is 1 away: the tie
+    # goes to fewer states
+    assert shares["states"].tolist() == [1, 0, 1, 0, 0]
+
+
+def test_open_counties_have_a_coverage_below_99():
+    from outbreak_size.interventions import open_counties
+
+    assert open_counties([50.0, 98.99, 99.0, 100.0]).tolist() == [
+        True,
+        True,
+        False,
+        False,
+    ]
+
+
+def test_max_cases_in_a_year_is_the_most_in_one_year_zero_without_cases():
+    from outbreak_size.interventions import max_cases_in_a_year
+
+    cases = pl.DataFrame(
+        {
+            "county": ["x", "x", "y", "z"],
+            "state": ["A", "A", "A", "B"],
+            "fips": ["01001", "01001", "01003", "01005"],
+            "cases": [3, 9, 4, 1],
+        }
+    )
+    out = max_cases_in_a_year(cases, ["01001", "01003", "01005", "01007"])
+    assert out.tolist() == [9.0, 4.0, 1.0, 0.0]
+
+
+def test_the_resume_doses_of_a_capped_county_are_those_of_the_gain_it_gets():
+    from outbreak_size.interventions import coverage_gain, resume_doses
+
+    # county A: 1,000 children at 90%, county B at 98%; the scenario loses 0.5 points a year
+    cohort = [1000.0, 1000.0]
+    coverage = [[90.0, 98.0], [89.5, 97.5], [89.0, 97.0], [88.5, 96.5]]
+    delta = coverage_gain(
+        [90.0, 98.0], 5.0
+    )  # +5 and +2 (B has 2 points of room)
+    assert delta.tolist() == [5.0, 2.0]
+    doses = resume_doses(cohort, coverage, delta)
+    # A gains 5 points every year: 2 * 1000 * 5 / 100 = 100 doses; B ends each year
+    # at the 100% it started the boost from... 98 + 2 = 100, 97.5 + 2 = 99.5 (a gain
+    # of 2 points: 40 doses) and so on
+    assert doses[:, 0].tolist() == [100.0] * 4
+    assert doses[:, 1].tolist() == pytest.approx([40.0] * 4)
+
+
+def test_a_10_point_boost_of_a_county_at_95_gains_and_costs_5_points():
+    from outbreak_size.interventions import coverage_gain, resume_doses
+
+    delta = coverage_gain([95.0], 10.0)
+    assert delta.tolist() == [5.0]
+    doses = resume_doses([500.0], [[95.0]], delta)
+    assert doses[0, 0] == pytest.approx(2 * 500 * 5 / 100)
+
+
+def test_the_uniform_pp_comparator_spends_exactly_the_doses_it_is_given():
+    from outbreak_size.interventions import (
+        coverage_gain,
+        resume_doses,
+        solve_uniform_pp,
+    )
+
+    cohort = [1000.0, 1000.0, 1000.0, 500.0]
+    coverage = [[90.0, 98.0, 60.0, 99.5], [89.0, 97.0, 59.0, 99.0]]
+    is_open = [True, True, True, False]  # the last county is closed
+    # by hand at u = 5 points: counties A (room 10) and C (room 40) gain 5 points in
+    # both years: 20 doses a point-year * 5 * 2 years = 200 each; B (98%, room 2)
+    # gains 2 points each year: 20 * 2 * 2 = 80 -> 480 doses. Without the cap on B
+    # the same u would cost 600, so the solver needs u = 5, not 4
+    target = 480.0
+    u = solve_uniform_pp(cohort, coverage, is_open, target)
+    assert u == pytest.approx(5.0, rel=1e-9)
+    delta = [
+        coverage_gain(coverage[0], u)[i] if is_open[i] else 0.0
+        for i in range(4)
+    ]
+    assert resume_doses(cohort, coverage, delta).sum() == pytest.approx(
+        target, rel=1e-9
+    )
+    assert resume_doses(cohort, coverage, delta)[:, 3].sum() == 0.0
+    assert solve_uniform_pp(cohort, coverage, is_open, 0.0) == 0.0
+    with pytest.raises(ValueError):
+        solve_uniform_pp(cohort, coverage, is_open, 1e9)
+
+
+def test_the_proportional_nme_change_removes_the_share_of_the_exemption_the_gain_converts():
+    import numpy as np
+
+    from outbreak_size.interventions import proportional_nme_delta
+
+    # 90% coverage, 4% exemptions: +5 points is half of the 10 points of room, so
+    # half of the exemptions go (NME 4 -> 2)
+    assert proportional_nme_delta([90.0], [4.0], [5.0]).tolist() == [-2.0]
+    # all the room: all the exemptions; no room and no gain: 0 / 0 = 0, no change
+    assert proportional_nme_delta([90.0], [4.0], [10.0]).tolist() == [-4.0]
+    assert proportional_nme_delta([100.0], [0.0], [0.0]).tolist() == [0.0]
+    # never below 0 even when the gain would exceed the room
+    assert proportional_nme_delta([90.0], [4.0], [12.0]).tolist() == [-4.0]
+    out = proportional_nme_delta([50.0, 90.0], [0.0, 3.0], [5.0, 0.0])
+    assert np.allclose(out, 0.0)
+
+
+def test_resume_base_of_a_campaign_is_the_old_campaign_rows_with_deltas():
+    from outbreak_size.interventions import resume_base, with_deltas
+
+    rows = scenario_rows().with_columns(
+        estimated_mmr_cov=pl.Series([50.0, 80.0, 97.0, 100.0])
+    )
+    old = with_deltas(raise_coverage(rows, pl.lit(True), 5.0), rows)
+    delta = coverage_gain(rows["estimated_mmr_cov"].to_numpy(), 5.0)
+    new = resume_base(rows, delta, [True] * 4)
+    assert new.equals(old)  # the same file, byte for byte
+    assert new["mmr_cov_delta"].to_list() == [5.0, 5.0, 3.0, 0.0]
+
+
+def test_resume_base_changes_the_exemption_rate_and_marks_the_treated_counties():
+    from outbreak_size.interventions import resume_base
+
+    rows = scenario_rows()
+    out = resume_base(
+        rows,
+        [2.0, 0.0, 0.0, 0.0],
+        [True, False, False, False],
+        [-0.5, 0.0, 0.0, 0.0],
+    )
+    assert out["estimated_mmr_cov"].to_list()[0] == 3.0
+    assert out["nonmed_exempt_pct"].to_list()[0] == 0.5
+    assert out["mmr_cov_delta"].to_list() == [2.0, 0.0, 0.0, 0.0]
+    assert out["nme_delta"].to_list() == [-0.5, 0.0, 0.0, 0.0]
+    assert out["intervention_applied"].to_list() == [True, False, False, False]
+    # and build_projection_rows adds the same deltas to every year of the scenario
+    from outbreak_size.interventions import comparator_name
+
+    year = build_projection_rows(rows, out, comparator_name(3))
+    assert year["estimated_mmr_cov"].to_list() == [3.0, 2.0, 3.0, 4.0]
+    assert year["nonmed_exempt_pct"].to_list() == [0.5, 2.0, 3.0, 4.0]
+
+
+def test_the_state_risk_order_is_by_the_papers_rank_or_by_the_cases_per_resident():
+    from outbreak_size.interventions import state_risk_order
+
+    state_risk = pl.DataFrame(
+        {
+            "state": ["A", "B", "C"],
+            "unconditioned_risk_rank": [3.0, 2.0, 1.0],
+            "mean_unconditioned_projection": [100.0, 90.0, 80.0],
+        }
+    )
+    population = {"A": 1000.0, "B": 100.0, "C": 400.0}
+    assert state_risk_order(state_risk, population) == ["A", "B", "C"]
+    # per resident: A 0.1, B 0.9, C 0.2
+    assert state_risk_order(state_risk, population, per_person=True) == [
+        "B",
+        "C",
+        "A",
+    ]
+    # a state outside the population table is not listed
+    assert state_risk_order(state_risk, {"A": 1.0}) == ["A"]
+
+
+def test_the_uniform_comparator_of_the_same_number_of_counties_has_its_own_name():
+    from outbreak_size.interventions import comparator_name, has_uniform
+
+    assert comparator_name(5, places=10) == "link_uniform_pp_5pp_c10_resume"
+    assert comparator_name(3, places=10) != comparator_name(3)
+    # the comparator of a share of the residents has the share in its name
+    assert comparator_name(5, residents=10) == "link_uniform_pp_5pp_r10_resume"
+    assert (
+        len(
+            {
+                comparator_name(5),
+                comparator_name(5, places=10),
+                comparator_name(5, residents=10),
+            }
+        )
+        == 3
+    )
+    with pytest.raises(ValueError, match="not both"):
+        comparator_name(5, places=10, residents=10)
+    # the groups that have a uniform comparator: the shares of the residents (5%, 10% and 20%), the
+    # benchmark of 8 cases, and the main same-number-of-counties group (10%), not the 5% and 20% of the counties
+    assert has_uniform("n8") and has_uniform("places_314_10")
+    assert (
+        has_uniform("pop5") and has_uniform("pop10") and has_uniform("pop20")
+    )
+    assert not has_uniform("pop30")
+    assert not has_uniform("places_157_5") and not has_uniform("places_627_20")
+
+
+def test_a_state_strategy_fills_the_state_that_crosses_the_target_with_its_counties():
+    from outbreak_size.interventions import select_strategies
+
+    fips = ["1", "2", "3", "4", "5", "6"]
+    states = ["A", "A", "B", "B", "B", "C"]
+    residents = [30.0, 20.0, 40.0, 30.0, 20.0, 60.0]
+    # A (50) fits under 100; B (90) would cross it: B's counties in the order of the
+    # county list ["3", "4", "5"] are added until the total is closest to 100: 50 + 40
+    # = 90 (|10|), 50 + 70 = 120 (|20|) -> only county 3
+    shares = select_strategies(
+        {},
+        {"s": ["A", "B", "C"]},
+        fips,
+        states,
+        residents,
+        100.0,
+        {"s": ["6", "3", "4", "5", "1", "2"]},
+    )
+    assert shares["s"].tolist() == [1, 1, 1, 0, 0, 0]
+    # a target of 160 that A and B (140) fit under: both whole; C's county would
+    # land 40 over (200), against 20 under without it, so it is not added
+    shares = select_strategies(
+        {},
+        {"s": ["A", "B", "C"]},
+        fips,
+        states,
+        residents,
+        160.0,
+        {"s": ["6"]},
+    )
+    assert shares["s"].tolist() == [1, 1, 1, 1, 1, 0]
+    # a state of a strategy without a county list stays whole (the closest prefix)
+    shares = select_strategies(
+        {}, {"s": ["A", "B", "C"]}, fips, states, residents, 100.0
+    )
+    assert shares["s"].tolist() == [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+    ]  # 140 is 40 over; 50 is 50 under
+    # nothing of the crossing state when the target is nearly met: closer to stop
+    shares = select_strategies(
+        {},
+        {"s": ["A", "B", "C"]},
+        fips,
+        states,
+        residents,
+        52.0,
+        {"s": ["3", "4", "5"]},
+    )
+    assert shares["s"].tolist() == [1, 1, 0, 0, 0, 0]
+
+
+def test_the_names_of_the_designs_say_what_the_exemptions_do():
+    from outbreak_size.interventions import (
+        MAIN_EXEMPTIONS,
+        campaign_name,
+        comparator_name,
+    )
+
+    assert MAIN_EXEMPTIONS == "link"
+    assert (
+        campaign_name(5) == "link_improve_all_5pp_resume"
+    )  # the main design is the default
+    assert campaign_name(5, "link") == "link_improve_all_5pp_resume"
+    assert campaign_name(5, "prop") == "nme_improve_all_5pp_resume"
+    assert (
+        comparator_name(3, exemptions="link") == "link_uniform_pp_3pp_resume"
+    )
+    assert (
+        comparator_name(10, exemptions="link", places=10)
+        == "link_uniform_pp_10pp_c10_resume"
+    )
+    with pytest.raises(KeyError):
+        campaign_name(5, "other")
+    with pytest.raises(
+        KeyError
+    ):  # there is no design that leaves the exemptions as they are
+        campaign_name(5, None)
+
+
+def test_a_coverage_gain_lowers_the_exemptions_at_the_rate_of_a_ban():
+    from outbreak_size.interventions import linked_nme_delta
+
+    # a ban removes a point of NME and raises the coverage by `slope` points: a gain of 3
+    # points at slope 0.75 comes with 4 points fewer exemptions, at most to 0
+    out = linked_nme_delta([10.0, 2.0, 0.0, 6.0], [3.0, 3.0, 3.0, 0.0], 0.75)
+    assert out.tolist() == pytest.approx([-4.0, -2.0, 0.0, 0.0])
+    # no gain, no change; a negative gain (a county that cannot gain) changes nothing
+    assert linked_nme_delta([5.0], [-1.0], 0.75).tolist() == [0.0]
+
+
+def test_the_runs_of_the_figure_are_the_bases_of_script_11_without_the_placebo():
+    from outbreak_size.interventions import (
+        BASELINE_ONLY_BASES,
+        MAIN_BASES,
+        POLICY_SCENARIOS,
+        runs_of_the_figure,
+    )
+
+    main = runs_of_the_figure(main_only=True)
+    assert main == [(b, "baseline") for b in ["no_intervention", *MAIN_BASES]]
+    allruns = runs_of_the_figure()
+    assert ("placebo_zero", "baseline") not in allruns
+    assert all(s == "baseline" for b, s in allruns if b in BASELINE_ONLY_BASES)
+    # the main and no-intervention runs of every scenario, the others in the baseline only
+    assert len(allruns) == (1 + len(MAIN_BASES)) * len(POLICY_SCENARIOS) + len(
+        BASELINE_ONLY_BASES
+    )

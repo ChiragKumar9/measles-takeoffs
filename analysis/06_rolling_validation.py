@@ -22,7 +22,6 @@ from outbreak_size.headline_models import (
 )
 from outbreak_size.mechanistic import (
     fit_mechanistic,
-    limit_to_population,
     predict_mean,
     require_populations_above_threshold,
     theory_sizes,
@@ -84,7 +83,8 @@ parser.add_argument(
     help=(
         "Fit only the headline models (chosen with "
         "06b_choose_headline_models.py) for the validation year 2026: the "
-        "statistical model, trained on its window of 2019-2025, predicts "
+        "statistical model, trained on its own window (from its start year "
+        "to 2025), predicts "
         "projection_dataset_2026. The mechanistic model of the window of the "
         "headline mechanistic model is fitted too (and that of the "
         "statistical model's window if it is another). Run it after the "
@@ -141,11 +141,12 @@ if __name__ == "__main__":
     # model's: only its mechanistic fit is wanted (not a statistical fit)
     mechanistic_only_years: list[int] = []
     if HEADLINE_2026:
-        # the models to validate on 2026: the headline models, as the user
-        # chose them (the same for every variant of the fits), with the years
-        # they are trained on before 2026
+        # the models to validate on 2026: the headline models, as chosen in
+        # outputs/headline_models.json by 06b_choose_headline_models.py (the
+        # same for every variant of the fits), with the years they are
+        # trained on before 2026
         headline = read_headline_models(
-            os.path.join(output_dir, HEADLINE_FILE_NAME), fig_dir="figures"
+            os.path.join(output_dir, HEADLINE_FILE_NAME)
         )
         headline_design = headline.statistical
         headline_years = training_years(headline_design.start_year, 2026)
@@ -188,7 +189,7 @@ if __name__ == "__main__":
         # validation: one window for each year, from the start year of the
         # model to the year before
         headline = read_headline_models(
-            os.path.join(output_dir, HEADLINE_FILE_NAME), fig_dir="figures"
+            os.path.join(output_dir, HEADLINE_FILE_NAME)
         )
         headline_design = headline.statistical
         assert all(
@@ -450,14 +451,14 @@ if __name__ == "__main__":
                             MECHANISTIC_R0,
                             MMR_EFFECTIVENESS,
                         )
-                        # The mean is not limited by the population, which is
-                        # what a ranking of the places uses. The numbers of
-                        # cases drawn use the mean limited to the population.
+                        # The cases are drawn from the mean as predicted: no
+                        # limit by the population (the statistical models have
+                        # none either)
                         mean_test = predict_mean(fit, test_lower, test_size)
                         require_populations_above_threshold(
                             fit, population_test
                         )
-                        mu = limit_to_population(mean_test, population_test)
+                        mu = mean_test
 
                         # draw posterior predictive samples
                         samples = stats.poisson.rvs(
@@ -477,9 +478,6 @@ if __name__ == "__main__":
                             {
                                 "cases": samples,
                                 "mean": mean_test.reshape(1, -1),
-                                "mean_limited_to_population": mu.reshape(
-                                    1, -1
-                                ),
                                 "coverage": coverage_test.reshape(1, -1),
                             },
                         )
@@ -560,6 +558,35 @@ if __name__ == "__main__":
                             target_accept_prob = 0.8
                         else:
                             target_accept_prob = 0.85
+
+                    # manual override of one fit (2026-11-28): the pooled
+                    # non-spatial All covariates fit of 2020-2021 did not
+                    # converge at 0.9 (r_hat 1.024 on baseline_rate, n_eff 147,
+                    # 18 divergences) nor at 0.95 (r_hat 1.023, n_eff 182); at
+                    # 0.99 it did (r_hat 1.003, n_eff 2215, no divergences)
+                    if (
+                        GLOBALS_PRIOR_SD == 10
+                        and model_name == "All covariates"
+                        and years == [2020, 2021]
+                        and pool
+                        and not car
+                    ):
+                        target_accept_prob = 0.99
+
+                    # manual override of one fit (2026-12-01): the pooled
+                    # spatial All covariates fit of 2020-2021 did not converge
+                    # at 0.9 (non-centred, r_hat 1.036, n_eff 114) nor at 0.6
+                    # (non-centred, r_hat 1.020, n_eff 210, 25 divergences); at
+                    # 0.7 it did (non-centred, r_hat 1.001, n_eff 2395, no
+                    # divergences; seed 0, sweep of 2026-11-30)
+                    if (
+                        GLOBALS_PRIOR_SD == 10
+                        and model_name == "All covariates"
+                        and years == [2020, 2021]
+                        and pool
+                        and car
+                    ):
+                        target_accept_prob = 0.7
 
                     print(
                         f"Fitting model for years: {years}, CAR: {car}, Pooling: {pool}, Model: {model_name}"

@@ -29,10 +29,12 @@ from outbreak_size.convergence import fit_with_fallback as _fit_with_fallback
 fit_with_fallback = partial(
     _fit_with_fallback, neff_min=NEFF_MIN, max_divergences=MAX_DIVERGENCES
 )
+from outbreak_size.model_colors import STATISTICAL_COLOR
 from outbreak_size.model_inputs import apply_covariate_scale, log_attack_rate
 from outbreak_size.outbreak_clusters import (
     CLUSTER_NAMES,
-    CLUSTER_TAGS,
+    LEAVE_OUT_TAGS,
+    OMIT_2025_NAME,
     cluster_seeds_2025,
     drop_places_of_year,
     is_leave_out_fit,
@@ -45,7 +47,7 @@ from outbreak_size.samples_io import save_samples
 NUM_SAMPLES = 15
 TARGET_ACCEPT_PROB = 0.85
 # fits of the baseline loop whose divergences and r_hat did not pass at 0.85
-# even with the non-centred CAR field (found in probe runs of the loop):
+# even with the non-centred CAR field:
 # fit label -> its target acceptance. At 0.95 the non-centred fit of the
 # 2021-2025 rows with known imports has r_hat 1.009, n_eff 457 and no
 # divergences (r_hat 1.016 and 3 divergences at 0.85; r_hat 1.018 and n_eff 318
@@ -125,9 +127,8 @@ SCHOOL_SD_YEAR_BUCKETS = [
 # the school SD fits that had divergences at the default target_accept_prob get a higher one
 # ((tag, first year, last year): target_accept_prob; the not pooled 2014-2020 fit had 4 divergences at 0.85;
 # the pooled 2025 fit had 21 divergences at 0.85 and a non-centred refit with r_hat 1.037, n_eff 98 and 163
-# divergences; at 0.95 the refit has r_hat 1.0097, n_eff 545 and no divergences, scratchpad/probe_out/sd25_c1_centred_ta095.log;
-# the not pooled 2025 fit had a refit with 4 divergences at 0.85; at 0.95 it has r_hat 1.0036, n_eff 539 and no divergences,
-# scratchpad/probe_out/sd25np_c1_centred_ta095.log)
+# divergences; at 0.95 the refit has r_hat 1.0097, n_eff 545 and no divergences;
+# the not pooled 2025 fit had a refit with 4 divergences at 0.85; at 0.95 it has r_hat 1.0036, n_eff 539 and no divergences)
 SCHOOL_SD_TARGET_ACCEPT = {
     ("school_sd_not_pooled", 2014, 2020): 0.95,
     ("school_sd", 2025, 2025): 0.95,
@@ -136,6 +137,9 @@ SCHOOL_SD_TARGET_ACCEPT = {
 # set it to "<tag>:<first year>-<last year>" (e.g. "school_sd:2025-2025") to fit only that school SD fit, and nothing else of the script,
 # so that a fit whose setting was changed can be fitted again without the other fits (the files of that fit are replaced)
 ONLY_SCHOOL_SD = os.environ.get("ONLY_SCHOOL_SD")
+# set it to the tag of a leave-out fit (e.g. "omit_2025", or "upstate_sc") to run only the main loop's fit that leaves that out, and nothing else of
+# the script, so that a leave-out fit can be fitted alone (the files of that fit are replaced; no other file is written)
+ONLY_LEAVE_OUT = os.environ.get("ONLY_LEAVE_OUT")
 
 
 def fit_school_sd(df, adjacency_data, baseline_mean, pooled_by_state=True):
@@ -290,10 +294,9 @@ def fit_all_covariates_poisson_raw(df, adjacency_data, baseline_mean, years):
     the raw scale (percentages, not transformed): the model of the baseline fits
     of the main loop (state fixed effect, pooling, CAR, no neighbors, no
     exemption cutoff) with these two settings in place of those of params.yml,
-    and with the model as it was before the population exponent got a prior and
-    the density was logged: the exponent is fixed at 1 (expected cases
-    proportional to the population, nothing estimated) and the covariate is
-    pop_density (people per km^2), not its log10. The files are tagged
+    and with the population exponent fixed at 1 (expected cases proportional
+    to the population, nothing estimated) and the covariate pop_density
+    (people per km^2) in place of its log10. The files are tagged
     likelihood=poisson_covariate_scale=raw_pop_exponent=1_pop_density.
     """
     tag = "likelihood=poisson_covariate_scale=raw_pop_exponent=1_pop_density"
@@ -442,6 +445,10 @@ if __name__ == "__main__":
             f"({in_data['cases_outbreak'].sum()} outbreak cases of 2025)"
         )
 
+    # and the fit without the whole of 2025 (every place of the year dropped,
+    # whatever its outbreaks: the effect of the coverage from 2021-2024 alone)
+    LEAVE_OUT[OMIT_2025_NAME] = sorted(df["fips"].unique().to_list())
+
     # The baseline fits are also run on subsets of the county-years (None is
     # all of them): those with a recorded number of imports, those whose
     # coverage is the MMR coverage, and those whose coverage is the
@@ -522,6 +529,12 @@ if __name__ == "__main__":
                                         SAMPLE_SUBSETS,
                                         LEAVE_OUT,
                                     ):
+                                        if ONLY_LEAVE_OUT and (
+                                            leave_out is None
+                                            or LEAVE_OUT_TAGS[leave_out]
+                                            != ONLY_LEAVE_OUT
+                                        ):
+                                            continue
                                         vars = base_vars.copy()
                                         additional_info = ""
 
@@ -625,11 +638,17 @@ if __name__ == "__main__":
                                                 LEAVE_OUT[leave_out],
                                                 2025,
                                             )
-                                            additional_info += f"_leave_out_{CLUSTER_TAGS[leave_out]}"
+                                            additional_info += f"_leave_out_{LEAVE_OUT_TAGS[leave_out]}"
                                             print(
                                                 f"  leaving out {leave_out}: "
                                                 f"{n_rows - df_year.height} rows of 2025 dropped"
                                             )
+                                        # a run for one leave-out fit writes only the files of that fit
+                                        assert (
+                                            not ONLY_LEAVE_OUT
+                                            or f"_leave_out_{ONLY_LEAVE_OUT}"
+                                            in additional_info
+                                        ), additional_info
                                         if me_cutoff is not None:
                                             df_year = df_year.filter(
                                                 pl.col("med_exempt_pct")
@@ -747,8 +766,11 @@ if __name__ == "__main__":
                                         )
                                         # append year variables
                                         # take everything but the first year as the reference year
+                                        # (a year with no row, as when the fit leaves out a whole year, has no effect)
                                         year_fixed_effects = [
-                                            f"year_{y}" for y in years[1:]
+                                            f"year_{y}"
+                                            for y in years[1:]
+                                            if df_year[f"year_{y}"].sum() > 0
                                         ]
                                         covariates_scaled = np.hstack(
                                             [
@@ -897,8 +919,8 @@ if __name__ == "__main__":
                                                 upper - median,
                                             ],
                                             fmt="o",
-                                            ecolor="blue",
-                                            c="blue",
+                                            ecolor=STATISTICAL_COLOR,
+                                            c=STATISTICAL_COLOR,
                                             capsize=0,
                                             alpha=0.4,
                                         )
@@ -1019,6 +1041,9 @@ if __name__ == "__main__":
                                             predictive_samples,
                                         )
                                         clear_caches()
+
+    if ONLY_LEAVE_OUT:
+        raise SystemExit  # the leave-out fit asked for is done: nothing else
 
     # All covariates with the effectiveness of the MMR vaccine (the share of
     # the vaccinated who are immune) estimated instead of fixed at
@@ -1364,7 +1389,7 @@ if __name__ == "__main__":
         # this fit did not converge at 0.85 (non-centred refit: r_hat 1.015, n_eff 397 and
         # 4 divergences) nor at 0.95 (2 divergences, n_eff 390) or 0.99 (r_hat 1.014) with
         # 2000 warmup draws; at 0.99 with 4000 the centred fit has r_hat 1.0067, n_eff 485
-        # and no divergences (scratchpad/probe_out/np_w2_centred_ta099_warm4000.log); the
+        # and no divergences; the
         # 2000 draws per chain that are kept are the same
         target_accept_prob=0.99,
         num_warmup=4000,
@@ -1753,8 +1778,8 @@ if __name__ == "__main__":
             median,
             yerr=[median - lower, upper - median],
             fmt="o",
-            ecolor="blue",
-            c="blue",
+            ecolor=STATISTICAL_COLOR,
+            c=STATISTICAL_COLOR,
             capsize=0,
             alpha=0.4,
         )

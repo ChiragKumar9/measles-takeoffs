@@ -40,7 +40,7 @@ def county_frame(data_year, kind="projection"):
 
 
 def test_the_2026_projection_rows_may_not_use_vaccination_data_of_2026():
-    # 2026 is a validation year now: its rows use data from before it
+    # 2026 is a validation year: its rows use data from before it
     stack_county_years({2026: county_frame(2025)})
     with pytest.raises(ValueError, match="2026 or later"):
         stack_county_years({2026: county_frame(2026)})

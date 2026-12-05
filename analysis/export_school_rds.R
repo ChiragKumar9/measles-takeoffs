@@ -6,8 +6,8 @@
 # state (from the file name), the year label, the enrollment and the MMR value as
 # they are (text), the point of the school (x, y) and its coordinate system.
 # Rows without a point cannot be placed and are not exported (the count is
-# printed). Python does the rest (analysis/assemble_school_vaccination.py); the R
-# package sf does not load on this machine, so this script uses base R only.
+# printed). Python does the rest (analysis/assemble_school_vaccination.py);
+# this script uses base R only (it does not need the sf package).
 #
 # Run from the repo root:  Rscript --vanilla analysis/export_school_rds.R
 

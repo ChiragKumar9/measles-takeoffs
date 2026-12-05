@@ -140,6 +140,17 @@ def with_samples(probability, counts, projections_pop=(2, 5, 100)):
     )
 
 
+def county_results_of(df, projections):
+    """county_results with the probability and the expected imports of the
+    samples of `df` (as 09 passes the seeding's)."""
+    return county_results(
+        df,
+        projections,
+        np.vstack(df["importation_probability_samples"].to_numpy()).T,
+        np.vstack(df["expected_importations_samples"].to_numpy()).T,
+    )
+
+
 def constant_draws(per_county, n_draws=4):
     return np.tile(np.asarray(per_county, dtype=float), (n_draws, 1))
 
@@ -152,7 +163,7 @@ def test_projections_are_clipped_at_the_population_and_ranked():
     highest 100."""
     df = with_samples(constant_draws([0.5] * 3), constant_draws([1.0] * 3))
     projections = jnp.asarray(constant_draws([10.0, 4.0, 3.0]))
-    out = county_results(df, projections)
+    out = county_results_of(df, projections)
     assert out["mean_unconditioned_projection"].to_list() == pytest.approx(
         [2.0, 3.0, 2.5]
     )
@@ -177,7 +188,7 @@ def test_summaries_are_taken_over_the_draws():
         ]
     )
     df = with_samples(constant_draws([0.0] * 3), counts, (100, 100, 100))
-    out = county_results(df, jnp.asarray(constant_draws([1.0, 1.0, 1.0])))
+    out = county_results_of(df, jnp.asarray(constant_draws([1.0, 1.0, 1.0])))
     x = out.row(0, named=True)
     assert x["mean_unconditioned_projection"] == pytest.approx(3.75)
     assert x["median_unconditioned_projection"] == pytest.approx(2.5)
@@ -208,7 +219,7 @@ def test_a_rank_is_the_percentile_of_the_mean_over_the_draws():
         ]
     )
     df = with_samples(constant_draws([0.0] * 3), counts, (100, 100, 100))
-    out = county_results(df, jnp.asarray(constant_draws([1.0, 1.0, 1.0])))
+    out = county_results_of(df, jnp.asarray(constant_draws([1.0, 1.0, 1.0])))
     assert out["unconditioned_count_rank"].to_list() == pytest.approx(
         [0.0, 100.0, 50.0]
     )
@@ -228,7 +239,7 @@ def results_with_two_states():
         ]
     )
     df = with_samples(constant_draws([0.0] * 3), counts, (100, 300, 100))
-    return county_results(df, jnp.asarray(constant_draws([1.0] * 3)))
+    return county_results_of(df, jnp.asarray(constant_draws([1.0] * 3)))
 
 
 def test_a_states_count_is_the_sum_of_its_counties_in_each_draw():

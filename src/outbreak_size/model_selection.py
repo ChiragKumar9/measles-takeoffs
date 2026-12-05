@@ -4,8 +4,8 @@ yearly scores of county-level prediction (outbreak_size.county_scores).
 
 The models are in pools, and each pool is selected on its own. In every year
 the models of a pool are ranked on their scores of the cases including imports:
-first the AUROC for 10+ cases, and where models tie the AUPRC for 10+ cases,
-then the AUROC for 5+ cases, then the AUPRC for 5+ cases (SELECTION_METRICS; a
+first the average precision for 10+ cases, and where models tie the AUROC for 10+ cases,
+then the average precision for 5+ cases, then the AUROC for 5+ cases (SELECTION_METRICS; a
 score that is missing ranks last, so in a year with no place of 10+ cases the
 models are ranked on the scores for 5+ cases). Models that tie on all four keep
 the same rank, and no other information separates them. The models passed
@@ -16,9 +16,9 @@ which was not used to select them.
 
 consistency_table describes how close every model is to the best model of its pool in
 each year, and whether it was passed forward from each year. best_of_pool gives
-the best model of a pool: the smallest event-weighted mean gap from the best of
-the pool (each year weighted by its places with 10+ cases), over the years
-given.
+the best model of a pool: the smallest mean gap from the best of the pool in
+the average precision for 10+ cases (every year weighted equally: the same model order as
+the plain mean of the average precision over those years), over the years given.
 """
 
 import numpy as np
@@ -28,15 +28,14 @@ from outbreak_size.county_scores import CONDITIONS
 
 CASES, OUTBREAK = CONDITIONS
 # the number of cases that makes a place an event for the selection of the
-# models: the AUROC for this many cases ranks them and passes them forward, and
-# the places with this many cases weight the years
+# models: the average precision for this many cases ranks them and passes them forward
 SELECTION_LEVEL = 10
 # the scores that rank the models, in the order they break ties
 SELECTION_METRICS = (
+    f"Average precision, {SELECTION_LEVEL}+ (%)",
     f"AUROC, {SELECTION_LEVEL}+ (%)",
-    f"AUPRC, {SELECTION_LEVEL}+ (%)",
+    "Average precision, 5+ (%)",
     "AUROC, 5+ (%)",
-    "AUPRC, 5+ (%)",
 )
 YEARS = (2021, 2022, 2023, 2024, 2025)
 # the names of the benchmarks (rankings and the import model) in the scoring tables
@@ -50,15 +49,8 @@ BEST_MODEL_YEARS = YEARS[1:]
 # places with 10+ cases too few to rank the models on, so the per-year columns
 # keep it but the mean and the largest gap do not)
 SUMMARY_LABEL = f"{BEST_MODEL_YEARS[0]}-{BEST_MODEL_YEARS[-1]}"
-MEAN_AUROC_COLUMN = f"Mean AUROC, {SELECTION_LEVEL}+ (%), {SUMMARY_LABEL}"
+MEAN_SCORE_COLUMN = f"Mean {SELECTION_METRICS[0]}, {SUMMARY_LABEL}"
 MEAN_GAP_COLUMN = f"Mean gap from the best of the pool, {SUMMARY_LABEL}"
-# the mean gap with every year weighted by its events: the places with 10+ cases
-# of the cases including imports (the outcome of the AUROC that ranks the
-# models), the same for every model of a year
-EVENT_WEIGHT_COLUMN = f"Places with {SELECTION_LEVEL}+ cases"
-WEIGHTED_GAP_COLUMN = (
-    f"Event-weighted mean gap from the best of the pool, {SUMMARY_LABEL}"
-)
 LARGEST_GAP_COLUMN = f"Largest gap from the best of the pool, {SUMMARY_LABEL}"
 
 
@@ -74,15 +66,14 @@ def _value(table, model, year, condition, metric):
     return np.nan if value is None else float(value)
 
 
-def _weighted_mean(values, weights):
-    """The mean of `values` with each weighted by `weights`; a missing value
-    (NaN) is left out, and the result is NaN when no weight is left."""
+def _mean(values):
+    """The mean of `values`; a missing value (NaN) is left out, and the result
+    is NaN when none is left."""
     values = np.asarray(values, dtype=float)
-    weights = np.asarray(weights, dtype=float)
-    keep = ~np.isnan(values) & (weights > 0)
+    keep = ~np.isnan(values)
     if not keep.any():
         return np.nan
-    return float(np.sum(values[keep] * weights[keep]) / weights[keep].sum())
+    return float(values[keep].mean())
 
 
 def _keys(table, models, year):
@@ -110,19 +101,17 @@ def rank_models(keys):
 def consistency_table(table, pools, pass_forward, comparators):
     """
     How close every model is to the best model of its pool in each year, on
-    the AUROC for 10+ cases of the cases including imports.
+    the average precision for 10+ cases of the cases including imports.
 
-    One row for each model: its AUROC in each year, its rank in each year (the
-    rank of one_year_ahead_table), whether it was passed forward from each year
-    (its rank is within the number to pass forward from its pool), its gap from the best AUROC of its pool in
-    each year (in points), the mean gap over 2022-2025 (the years the headline
-    model is chosen on), the same mean with each year weighted by its places
-    with 10+ cases (the events of the AUROC that ranks the models, from the
-    place counts of `table`), the largest gap over those years, and the
-    number of years it was passed forward (its rank within the number passed
-    forward from its pool, of the 5 years; the models passed forward from 2025 are
-    not scored in a later year); the models of a pool are sorted by their
-    event-weighted mean gap. The comparators have their AUROC only.
+    One row for each model: its average precision in each year, its rank in each year
+    (`rank_models`), whether it was passed forward from each year (its rank
+    is within the number to pass forward from its pool), its gap from the
+    best average precision of its pool in each year (in points), the mean gap over
+    2022-2025 (the years the headline model is chosen on, every year weighted
+    equally), the largest gap over those years, and the number of years it was passed forward (its rank
+    within the number passed forward from its pool, of the 5 years; the models
+    passed forward from 2025 are not scored in a later year); the models of a
+    pool are sorted by their mean gap. The comparators have their average precision only.
     """
     metric = SELECTION_METRICS[0]
     out = []
@@ -133,14 +122,9 @@ def consistency_table(table, pools, pass_forward, comparators):
         }
         ranks = {y: rank_models(_keys(table, models, y)) for y in YEARS}
         best = {y: np.nanmax(list(values[y].values())) for y in YEARS}
-        # the places with 10+ cases of each year (the same for every model)
-        events = {
-            y: _value(table, models[0], y, CASES, EVENT_WEIGHT_COLUMN)
-            for y in YEARS
-        }
         rows = []
         for model in models:
-            aurocs = [values[y][model] for y in YEARS]
+            scores = [values[y][model] for y in YEARS]
             gaps = [best[y] - values[y][model] for y in YEARS]
             row = {"Pool": pool, "Model": model}
             row.update({f"{metric}, {y}": values[y][model] for y in YEARS})
@@ -163,18 +147,12 @@ def consistency_table(table, pools, pass_forward, comparators):
                     for y in YEARS
                 }
             )
-            row.update(
-                {f"{EVENT_WEIGHT_COLUMN}, {y}": events[y] for y in YEARS}
-            )
             summary = [YEARS.index(y) for y in BEST_MODEL_YEARS]
-            row[MEAN_AUROC_COLUMN] = float(
-                np.nanmean([aurocs[i] for i in summary])
+            row[MEAN_SCORE_COLUMN] = float(
+                np.nanmean([scores[i] for i in summary])
             )
             row[MEAN_GAP_COLUMN] = float(
                 np.nanmean([gaps[i] for i in summary])
-            )
-            row[WEIGHTED_GAP_COLUMN] = _weighted_mean(
-                [gaps[i] for i in summary], [events[YEARS[i]] for i in summary]
             )
             row[LARGEST_GAP_COLUMN] = float(
                 np.nanmax([gaps[i] for i in summary])
@@ -183,37 +161,32 @@ def consistency_table(table, pools, pass_forward, comparators):
                 sum(ranks[y][model] <= pass_forward[pool] for y in YEARS)
             )
             rows.append(row)
-        # the smallest event-weighted gap first (a gap that cannot be
-        # computed last)
+        # the smallest mean gap first (a gap that cannot be computed last)
         rows.sort(
             key=lambda r: np.inf
-            if np.isnan(r[WEIGHTED_GAP_COLUMN])
-            else r[WEIGHTED_GAP_COLUMN]
+            if np.isnan(r[MEAN_GAP_COLUMN])
+            else r[MEAN_GAP_COLUMN]
         )
         out.extend(rows)
     for model in comparators.values():
-        aurocs = [_value(table, model, y, CASES, metric) for y in YEARS]
+        scores = [_value(table, model, y, CASES, metric) for y in YEARS]
         row = {"Pool": "", "Model": model}
-        row.update({f"{metric}, {y}": a for y, a in zip(YEARS, aurocs)})
-        row[MEAN_AUROC_COLUMN] = float(
-            np.nanmean([aurocs[YEARS.index(y)] for y in BEST_MODEL_YEARS])
+        row.update({f"{metric}, {y}": a for y, a in zip(YEARS, scores)})
+        row[MEAN_SCORE_COLUMN] = float(
+            np.nanmean([scores[YEARS.index(y)] for y in BEST_MODEL_YEARS])
         )
         out.append(row)
     return pl.from_dicts(out, infer_schema_length=None)
 
 
 def best_of_pool(consistency, pool, years):
-    """The model of `pool` with the smallest event-weighted mean gap from the
-    best of the pool over `years` (the yearly gaps of consistency_table, in the
-    AUROC for 10+ cases, each year weighted by its places with 10+ cases). Two
-    models with the same gap are an error: nothing here would decide between
-    them."""
+    """The model of `pool` with the smallest mean gap from the best of the
+    pool over `years` (the yearly gaps of consistency_table, in the average precision for
+    10+ cases, every year weighted equally). Two models with the same gap are
+    an error: nothing here would decide between them."""
     gaps = sorted(
         (
-            _weighted_mean(
-                [row[f"Gap from the best of the pool, {y}"] for y in years],
-                [row[f"{EVENT_WEIGHT_COLUMN}, {y}"] for y in years],
-            ),
+            _mean([row[f"Gap from the best of the pool, {y}"] for y in years]),
             row["Model"],
         )
         for row in consistency.filter(pl.col("Pool") == pool).iter_rows(

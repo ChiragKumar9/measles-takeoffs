@@ -108,10 +108,10 @@ def record_convergence(path: str, row: dict) -> None:
     """
     Add `row` to the csv at `path`, replacing the row of the same label.
 
-    Safe when several processes record to the same file (the two lanes of the
-    rolling validation): the file is locked while it is read, edited and
-    replaced, and it is replaced as a whole, so a reader never sees half of it
-    and no row of another process is lost.
+    Safe when several processes record to the same file (for example, rolling
+    validations running in parallel): the file is locked while it is read,
+    edited and replaced, and it is replaced as a whole, so a reader never sees
+    half of it and no row of another process is lost.
     """
     with open(path + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

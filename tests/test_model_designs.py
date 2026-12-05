@@ -1,7 +1,6 @@
 """The designs of the statistical models, their names, the model that scripts 07 and 11 build
 from a design, and the choice of the design from S2 (outbreak_size.model_designs)."""
 
-import json
 from typing import Any
 
 import numpy as np
@@ -13,14 +12,11 @@ from outbreak_size.model_designs import (
     DESIGNS_BY_NAME,
     ModelDesign,
     design_model,
-    read_record,
-    record_file_name,
     select_best_statistical_model,
     start_year_of_model_name,
     statistical_model_name,
     trained_since,
     training_years,
-    write_record,
 )
 from outbreak_size.model_inputs import (
     IV_COLUMNS,
@@ -29,10 +25,9 @@ from outbreak_size.model_inputs import (
 )
 from outbreak_size.model_selection import (
     LARGEST_GAP_COLUMN,
-    MEAN_AUROC_COLUMN,
     MEAN_GAP_COLUMN,
+    MEAN_SCORE_COLUMN,
     SUMMARY_LABEL,
-    WEIGHTED_GAP_COLUMN,
 )
 
 N = 4
@@ -107,8 +102,8 @@ def test_the_training_windows():
 
 
 def test_the_all_covariates_design_pools_three_terms_and_regresses_nine():
-    # the model 07 fitted before its design was chosen from S2: the pooled model
-    # on the IV and REGRESSION columns, pooled by state, with a spatial term
+    # the pooled model on the IV and REGRESSION columns, pooled by state, with
+    # a spatial term
     design = DESIGNS_BY_NAME[
         "Statistical: All covariates + spatial + state-specific vaccine "
         "coefficients, trained since 2019"
@@ -205,9 +200,8 @@ def s2(gaps):
             Pool="Statistical",
             Model=m,
             **{
-                MEAN_AUROC_COLUMN: 90.0 - g,
+                MEAN_SCORE_COLUMN: 90.0 - g,
                 MEAN_GAP_COLUMN: g,
-                WEIGHTED_GAP_COLUMN: g,
                 LARGEST_GAP_COLUMN: 2 * g,
             },
         )
@@ -218,9 +212,8 @@ def s2(gaps):
             Pool="Mechanistic",
             Model=M,
             **{
-                MEAN_AUROC_COLUMN: 91.0,
+                MEAN_SCORE_COLUMN: 91.0,
                 MEAN_GAP_COLUMN: 0.0,
-                WEIGHTED_GAP_COLUMN: 0.0,
                 LARGEST_GAP_COLUMN: 0.0,
             },
         )
@@ -229,14 +222,14 @@ def s2(gaps):
         dict(
             Pool="",
             Model="Population size rank order",
-            **{MEAN_AUROC_COLUMN: 99.0},
+            **{MEAN_SCORE_COLUMN: 99.0},
         )
     )
     return pl.from_dicts(rows_, infer_schema_length=None)
 
 
 def s1(scores):
-    """An S1 with {model: (AUPRC 10+, AUROC 5+, AUPRC 5+)} of the cases including
+    """An S1 with {model: (AUROC 10+, average precision 5+, AUROC 5+)} of the cases including
     imports, 2022-2025 (and a different condition that must be ignored)."""
     out = []
     for m, (a, b, c) in scores.items():
@@ -245,9 +238,9 @@ def s1(scores):
                 "Model": m,
                 "Evaluation year": SUMMARY_LABEL,
                 "Condition": CASES,
-                "AUPRC, 10+ (%)": a,
-                "AUROC, 5+ (%)": b,
-                "AUPRC, 5+ (%)": c,
+                "AUROC, 10+ (%)": a,
+                "Average precision, 5+ (%)": b,
+                "AUROC, 5+ (%)": c,
             }
         )
         out.append(
@@ -255,9 +248,9 @@ def s1(scores):
                 "Model": m,
                 "Evaluation year": SUMMARY_LABEL,
                 "Condition": CONDITIONS[1],
-                "AUPRC, 10+ (%)": 99.0,
+                "AUROC, 10+ (%)": 99.0,
+                "Average precision, 5+ (%)": 99.0,
                 "AUROC, 5+ (%)": 99.0,
-                "AUPRC, 5+ (%)": 99.0,
             }
         )
     return pl.from_dicts(out)
@@ -273,7 +266,7 @@ def test_the_smallest_mean_gap_of_the_statistical_pool_is_selected():
     )
     assert design.name == B
     assert candidates["Model"].to_list() == [B, A, C]
-    assert candidates[WEIGHTED_GAP_COLUMN].to_list() == [
+    assert candidates[MEAN_GAP_COLUMN].to_list() == [
         1.2,
         1.3,
         1.4,
@@ -281,12 +274,12 @@ def test_the_smallest_mean_gap_of_the_statistical_pool_is_selected():
 
 
 def test_a_tie_on_the_gap_goes_to_the_later_scores_in_order():
-    # A and B tie on the gap: B has the higher AUPRC 10+ (the first tie-break)
+    # A and B tie on the gap: B has the higher AUROC 10+ (the first tie-break)
     design, _ = select_best_statistical_model(
         s2({A: 1.2, B: 1.2, C: 1.5}), s1(SCORES)
     )
     assert design.name == B
-    # the same AUPRC 10+: the AUROC 5+ decides, then the AUPRC 5+
+    # the same AUROC 10+: the average precision 5+ decides, then the AUROC 5+
     tied = {A: (5.0, 90.0, 5.0), B: (5.0, 91.0, 1.0), C: (5.0, 90.0, 5.0)}
     assert (
         select_best_statistical_model(s2({A: 1.2, B: 1.2, C: 1.5}), s1(tied))[
@@ -301,20 +294,6 @@ def test_a_tie_on_the_gap_goes_to_the_later_scores_in_order():
         ].name
         == A
     )
-
-
-def test_the_record_gives_back_the_design_and_the_years(tmp_path):
-    design = DESIGNS_BY_NAME[A]
-    choice = dict(rationale="the reason", chosen_on="2026-11-10")
-    path = str(tmp_path / record_file_name(1))
-    assert (
-        record_file_name(1) == "risk_projection_model_globals_prior_sd=1.json"
-    )
-    write_record(path, design, [2019, 2020], choice)
-    assert read_record(path) == (design, [2019, 2020])
-    # the reason and the date of the choice are kept with the design
-    with open(path) as f:
-        assert json.load(f)["choice"] == choice
 
 
 @pytest.mark.parametrize("start_year", [2011, 2019, -2])

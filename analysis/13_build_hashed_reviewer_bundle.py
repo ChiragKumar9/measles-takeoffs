@@ -164,7 +164,8 @@ for name, cols, df, hashed in checks:
         f"[ok] {name}: shape/order kept, {len(cols)} columns hashed, round trip exact, other columns unchanged"
     )
 
-# the folder must hold exactly the five files (hidden entries such as .claude are tool artifacts, not ours)
+# the folder must hold exactly the five files (hidden entries, whose names
+# start with ".", are ignored)
 expected = {name for _, name, _, _ in FILES}
 found = {f for f in os.listdir(out_dir) if not f.startswith(".")}
 assert found == expected, (
@@ -174,7 +175,8 @@ print(
     f"[ok] outputs/reviewer_data/ holds exactly the {len(expected)} hashed files"
 )
 
-# local lookup (original <-> hash) for you; .secrets/ is gitignored and never shipped. Written last.
+# local lookup (original <-> hash) for the data owner; .secrets/ is
+# gitignored and never shipped. Written last.
 pl.DataFrame(
     {
         "hashed": list(crosswalk),

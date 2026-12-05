@@ -32,12 +32,12 @@ from outbreak_size.concentration import (
     world_band,
     year_world_curves,
 )
-from outbreak_size.flag_discordance import COVARIATES
+from outbreak_size.flag_discordance import COVARIATES, risk_classes
 from outbreak_size.future_seeding import (
+    baseline_risk_by_year,
     draw_seeding,
     make_future_seeding,
     seeded_total_draws,
-    validation_seeding,
     world_cases,
 )
 from outbreak_size.headline_models import (
@@ -52,14 +52,25 @@ from outbreak_size.importation import future_importation_draws
 from outbreak_size.model_colors import (
     IMPORTS_COLOR,
     MECHANISTIC_COLOR,
+    PRIOR_CASES_COLOR,
     STATISTICAL_COLOR,
 )
 from outbreak_size.model_designs import training_years
-from outbreak_size.model_selection import BEST_MODEL_YEARS
-from outbreak_size.ranking import percentile_of_scores, risk_percentile
+from outbreak_size.model_selection import (
+    BEST_MODEL_YEARS,
+    COVERAGE_RANK_MODEL_NAME,
+    PRIOR_CASES_MODEL_NAME,
+)
+from outbreak_size.prior_cases import place_key, prior_cases_score
+from outbreak_size.ranking import (
+    percentile_of_scores,
+    risk_percentile,
+    top_share_count,
+)
 from outbreak_size.samples_io import LazyDraws, load_samples
 from outbreak_size.scenarios import VACCINATION_SCENARIO_LABELS
 from outbreak_size.validation import keep_rows, validation_file_name
+from outbreak_size.window_scores import capture_curve
 from outbreak_size.year_rows import observed_county_years, validation_year_rows
 
 data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
@@ -149,7 +160,7 @@ HATCH_COLOR = (0, 0, 0, 0.4)
 HATCH_LINEWIDTH = 1.4
 # the gap between the all-cases bars and the outbreak-cases bars of a metric, in
 # bar widths (the gap between two metrics is larger than twice this gap)
-CONDITION_GAP = 0.6
+CONDITION_GAP = 0.4  # 0.6 looked too wide
 BAR_WIDTH = 0.1
 
 
@@ -240,12 +251,12 @@ def plot_performance_bars(ax, values, earlier_period, later_period):
     ax.set_ylim(0, 100)
     ax.set_ylabel("Performance (%)")
     # three boxed legends above the axes, each with its title at the left: the
-    # model (colour), the period (shade) and the cases (plain or hatched, in
+    # model (colour), the years (shade) and the cases (plain or hatched, in
     # the grey of the shades, so that the hatch is the only difference)
     grey = "#6e6e6e"
     legends = [
         (
-            "Model",
+            "Model:",
             [
                 Patch(facecolor=c, edgecolor=c, label=m)
                 for m, c in colors.items()
@@ -253,7 +264,7 @@ def plot_performance_bars(ax, values, earlier_period, later_period):
             0.0,
         ),
         (
-            "Period",
+            "Years:",
             [
                 Patch(
                     facecolor=mcolors.to_rgba(grey, EARLIER_ALPHA),
@@ -269,7 +280,7 @@ def plot_performance_bars(ax, values, earlier_period, later_period):
             0.2,
         ),
         (
-            "Cases",
+            "Cases:",
             [
                 Patch(
                     facecolor=mcolors.to_rgba(grey, LATER_ALPHA),
@@ -307,19 +318,35 @@ def plot_performance_bars(ax, values, earlier_period, later_period):
                 ax.add_artist(legend)
 
 
+def tight_log_limits(low, high):
+    """The limits of a log axis: the log tick (1, 2, ... 9 x a power of ten)
+    just below `low` to the one just above `high`."""
+    low_unit = 10 ** np.floor(np.log10(low))
+    high_unit = 10 ** np.floor(np.log10(high))
+    return (
+        np.floor(low / low_unit) * low_unit,
+        np.ceil(high / high_unit) * high_unit,
+    )
+
+
 def plot_2026_totals(ax, observed, statistical, mechanistic):
     """Panel b: the cases of 2026 in all places together, observed so far (the
     star) and as the two models predict them (draws seeded with the places with
     cases per import and the imports of 2025 and their spread:
     outbreak_size.future_seeding)."""
-    ax.scatter(0, observed, color="k", marker="*", s=200, zorder=10)
+    ax.scatter(
+        0, observed, color="k", marker="*", s=200, zorder=10
+    )  # s=550 looked too big
     plot_violin(ax, statistical, 1, STATISTICAL_COLOR, 0.6)
     plot_violin(ax, mechanistic, 2, MECHANISTIC_COLOR, 0.6)
     ax.set_xticks([0, 1, 2])
+    # room to the left of the observed point (the star is not on the axis)
+    ax.set_xlim(-0.55, 2.5)
     ax.set_xticklabels([OBSERVED_2026_LABEL, "Statistical", "Mechanistic"])
     ax.set_ylabel("2026 nationwide cases (N)")
     ax.set_yscale("log")
-    # a tick at every power of ten that the plotted values reach
+    # the limits are the ticks just outside the plotted values (as in panel
+    # f); a label at every power of ten inside them
     low = min(
         observed,
         np.percentile(statistical, 2.5),
@@ -330,25 +357,215 @@ def plot_2026_totals(ax, observed, statistical, mechanistic):
         np.percentile(statistical, 97.5),
         np.percentile(mechanistic, 97.5),
     )
+    bottom, top = tight_log_limits(max(low, 1), high)
+    ax.set_ylim(bottom, top)
     ticks = [
         10**k
         for k in range(
-            int(np.floor(np.log10(max(low, 1)))),
-            int(np.ceil(np.log10(high))) + 1,
+            int(np.ceil(np.log10(bottom))), int(np.floor(np.log10(top))) + 1
         )
     ]
     ax.set_yticks(ticks)
     ax.set_yticklabels([f"{t:,}" for t in ticks])
 
 
-# panel c: the three rankings in the order of its columns, with the label of
+# panel c: the all-cases bars of the four rankings in the earlier years and in
+# the later year, a small gap between the two periods
+PERIOD_GAP = 0.6  # bar steps
+BARS_WIDTH, BARS_STEP = 0.093, 0.1  # x units
+
+
+def plot_performance_bars_all_cases(ax, values, earlier_period, later_period):
+    """
+    Panel c: the performance (performance_values of the rankings of
+    PANEL_C_RANKINGS) in each metric, all cases only. A metric has eight bars:
+    the four rankings in the earlier years, a gap, the four rankings in the
+    later year (lighter). Two boxed legends (without titles) say what the
+    colour and the shade mean.
+    """
+    colors = {name: color for name, (_, color) in PANEL_C_RANKINGS.items()}
+    periods = {earlier_period: EARLIER_ALPHA, later_period: LATER_ALPHA}
+    bars = [(period, name) for period in periods for name in colors]
+    half = len(bars) // 2
+    for i, metric in enumerate(PERFORMANCE_METRICS):
+        for k, (period, name) in enumerate(bars):
+            row = values.filter(
+                (pl.col("metric") == metric)
+                & (pl.col("model") == name)
+                & (pl.col("condition") == "All cases")
+                & (pl.col("period") == period)
+            )
+            assert row.height == 1, (metric, name, period)
+            value, lower, upper = (
+                row["value"][0],
+                row["lower"][0],
+                row["upper"][0],
+            )
+            shift = PERIOD_GAP / 2 if k >= half else -PERIOD_GAP / 2
+            x = i + (k - (len(bars) - 1) / 2 + shift) * BARS_STEP
+            ax.bar(
+                x,
+                value,
+                width=BARS_WIDTH,
+                facecolor=mcolors.to_rgba(colors[name], periods[period]),
+                edgecolor=colors[name],
+                linewidth=1.5,
+            )
+            if not (np.isnan(lower) or np.isnan(upper)):
+                ax.errorbar(
+                    x,
+                    value,
+                    yerr=[[value - lower], [upper - value]],
+                    fmt="none",
+                    ecolor="black",
+                    capsize=3,
+                    elinewidth=1.5,
+                    alpha=0.8,
+                )
+    ax.set_xticks(range(len(PERFORMANCE_METRICS)))
+    ax.set_xticklabels(list(PERFORMANCE_METRICS), fontsize=26)
+    ax.set_ylim(0, 100)
+    ax.set_ylabel(f"Performance,\n{PERFORMANCE_LEVEL}+ cases (%)")
+    grey = "#7f7f7f"
+    model_legend = ax.legend(
+        handles=[
+            Patch(facecolor=mcolors.to_rgba(c, 0.7), edgecolor=c, label=name)
+            for name, c in colors.items()
+        ],
+        ncol=len(colors),
+        loc="lower left",
+        bbox_to_anchor=(0.0, 1.03),
+        edgecolor="black",
+        borderaxespad=0,
+        fontsize=22,
+    )
+    ax.add_artist(model_legend)
+    ax.legend(
+        handles=[
+            Patch(
+                facecolor=mcolors.to_rgba(grey, alpha),
+                edgecolor=grey,
+                label=period.replace("-", "\u2013"),
+            )
+            for period, alpha in periods.items()
+        ],
+        ncol=2,
+        loc="lower left",
+        bbox_to_anchor=(0.70, 1.03),
+        edgecolor="black",
+        borderaxespad=0,
+        fontsize=22,
+    )
+
+
+def plot_worlds_2026(ax, panel):
+    """Panel b: the simulated worlds of 2026 (all cases; `panel` is
+    world_panel(...) with show_worlds), the curve of each ranked by its own
+    cases, against the observed cases. The imports alone are not drawn."""
+    plot_world_panel(ax, {**panel, "imports": None}, True)
+    ax.set_title("")
+    ax.set_xlabel("Top % of counties")
+    ax.set_ylabel("% of cases")
+    world_legend(ax, with_imports=False)
+    legend = ax.get_legend()
+    handles = list(legend.legend_handles)
+    legend.remove()
+    ax.legend(
+        handles,
+        ["Observed", "Statistical", "Mechanistic"],
+        loc="lower left",
+        bbox_to_anchor=(0.0, 1.02),
+        edgecolor="black",
+        borderaxespad=0,
+        fontsize=22,
+        ncol=2,
+    )
+
+
+# the layout of the figure: the heights (inches) of its rows, a spacer row
+# between each two (a and b, spacer, c, spacer, d and e, spacer, f), so that
+# every gap is the size set here; the space between a and b (the legend of the
+# dots sits in it) is TOP_ROW_WSPACE of an axis
+FIGURE_ROWS = [5.4, 2.4, 4.2, 1.3, 6.6, 3.5, 5.2]
+TOP_ROW_WSPACE = 0.55
+# the widest a column of dots may be (x units, each side of its centre)
+MAX_SWARM_SPREAD = 0.5
+
+
+def rows_grid(fig, inches):
+    """A column of rows of the heights `inches`; the figure is as tall as they
+    add up to, plus the margins."""
+    fig.set_size_inches(20, sum(inches) / 0.95)
+    return fig.add_gridspec(
+        len(inches),
+        1,
+        height_ratios=inches,
+        hspace=0,
+        left=0.08,
+        right=0.98,
+        top=0.99,
+        bottom=0.04,
+    )
+
+
+def compress_swarms(swarms, max_spread):
+    """Pulls in the dots of any column wider than `max_spread` (x units, each
+    side of its centre) towards the centre of the column."""
+    for collection, column, _, _ in swarms:
+        xy = collection.get_offsets()
+        spread = np.abs(xy[:, 0] - column).max()
+        if spread > max_spread:
+            xy[:, 0] = column + (xy[:, 0] - column) * max_spread / spread
+            collection.set_offsets(xy)
+
+
+def place_panel_letters(fig, axes):
+    """The letters of the panels a to f (axes in that order) from where the
+    axes are drawn: a and b at one height, d and e at one height just above
+    their maps, c, d and f at one x."""
+    ax_a, ax_b, ax_c, ax_d, ax_e, ax_f = axes
+    fig.canvas.draw()
+    box = {name: ax.get_position() for name, ax in zip("abcdef", axes)}
+    inch = 1 / fig.get_size_inches()[1]
+    x_left = box["c"].x0 - 0.07 * box["c"].width
+    y_top = max(box["a"].y1, box["b"].y1) + 0.72 * inch
+    for letter, x, y in (
+        ("a", box["a"].x0 - 0.16 * box["a"].width, y_top),
+        ("b", box["b"].x0 - 0.2 * box["b"].width, y_top),
+        ("c", x_left, box["c"].y1 + 0.5 * inch),
+        ("d", x_left, box["d"].y1 + 0.08 * inch),
+        ("e", box["e"].x0 - 0.05 * box["e"].width, box["e"].y1 + 0.08 * inch),
+        ("f", x_left, box["f"].y1 + 0.55 * inch),
+    ):
+        fig.text(
+            x,
+            y,
+            letter,
+            fontsize=24,
+            fontweight="bold",
+            ha="left",
+            va="bottom",
+        )
+
+
+# panel a: the four rankings in the order of its columns, with the label of
 # each; the vaccine coverage is gold here because its grey (the colour of the
 # ranking in the other figures) is the colour of the dots of the legend
 PANEL_C_RANKINGS = {
     "Statistical": ("Statistical", STATISTICAL_COLOR),
     "Mechanistic": ("Mechanistic", MECHANISTIC_COLOR),
     "Vaccine coverage only": ("Vaccine\ncoverage only", "#c9a000"),
+    "Prior cases": ("Prior\ncases", PRIOR_CASES_COLOR),
 }
+# the x of the four columns, and the limits of the axis: the statistical,
+# the mechanistic and the prior-cases swarms are the widest (many places at the
+# top of the ranking), so the coverage column is set between the first two and
+# the last
+PANEL_C_X = (0.0, 1.3, 2.7, 3.85)
+PANEL_C_XLIM = (-0.66, 4.4)
+# the number above each column is the % of the cases of 2026 in the top
+# TOP_CAPTURED% of the places of its ranking (the dashed line is its cut)
+TOP_CAPTURED = 20
 # the area of the dot of a place per case (points^2, as in the map of
 # figure_measles_burden_overview.py, where the area is the cases); the legend
 # shows the same scale
@@ -411,11 +628,52 @@ def layout_swarms(ax, swarms):
         )
 
 
-def plot_2026_risk_percentiles(ax, cases, percentiles):
-    """Panel c: the risk percentile of every place with a case of 2026 so far,
+def column_clearances(ax):
+    """The space (points) between the dots of each two neighbouring columns of
+    panel c: from the right-most edge of a column to the left-most edge of the
+    next one (negative if they run into each other)."""
+    box = ax.get_window_extent()
+    points_per_x = box.width * 72 / ax.figure.dpi / np.diff(ax.get_xlim())[0]
+    edges = []
+    for collection in ax.collections:
+        x = (collection.get_offsets()[:, 0] - ax.get_xlim()[0]) * points_per_x
+        radius = np.sqrt(collection.get_sizes() / np.pi)
+        edges.append(((x - radius).min(), (x + radius).max()))
+    return [left - right for (_, right), (left, _) in zip(edges, edges[1:])]
+
+
+def label_gaps(ax):
+    """The space (points) between each two neighbouring labels of the x axis
+    (the figure is drawn to measure the text)."""
+    ax.figure.canvas.draw()
+    boxes = [t.get_window_extent() for t in ax.get_xticklabels()]
+    return [
+        (right.x0 - left.x1) * 72 / ax.figure.dpi
+        for left, right in zip(boxes, boxes[1:])
+    ]
+
+
+def cases_captured(percentiles, cases, top):
+    """The % of the cases that are in the places in the top `top`% of a ranking
+    (`percentiles`: the percentile of every place, a high percentile is a high
+    risk; places tied at the cutoff are all in or all out, a tie that crosses the
+    cutoff being left out, as in the table of the cases captured,
+    table_window_validation.py); NaN if there is no case."""
+    if np.sum(cases) <= 0:
+        return float("nan")
+    curve = capture_curve(percentiles, cases)
+    k = top_share_count(top / 100, len(curve))
+    return float(100 * curve[k - 1] / np.sum(cases))
+
+
+def plot_2026_risk_percentiles(ax, cases, percentiles, captured=None):
+    """Panel a: the risk percentile of every place with a case of 2026 so far,
     one column of dots for each ranking in `percentiles` ({name: the percentile
-    of every place}); the area of a dot is the cases of the place. Returns the
-    swarms to lay out again (layout_swarms) when the figure layout changes."""
+    of every place}); the area of a dot is the cases of the place. `captured`
+    ({name: the % of the cases in the top TOP_CAPTURED% of the ranking}) is
+    written above the columns, with a dashed line where that top starts.
+    Returns the swarms to lay out again (layout_swarms) when the figure layout
+    changes."""
     cases = np.asarray(cases)
     with_cases = np.flatnonzero(cases >= 1)
     # the largest dots first, so that the small ones are drawn on top of them
@@ -425,7 +683,7 @@ def plot_2026_risk_percentiles(ax, cases, percentiles):
     for column, (name, (_, color)) in enumerate(PANEL_C_RANKINGS.items()):
         heights = np.asarray(percentiles[name])[with_cases]
         collection = ax.scatter(
-            np.full(len(heights), float(column)),
+            np.full(len(heights), PANEL_C_X[column]),
             heights,
             s=areas,
             facecolor=(*mcolors.to_rgb(color), 0.8),
@@ -434,10 +692,31 @@ def plot_2026_risk_percentiles(ax, cases, percentiles):
             zorder=3,
             clip_on=False,
         )
-        swarms.append((collection, column, heights, areas))
-    ax.set_xlim(-0.55, len(PANEL_C_RANKINGS) - 0.45)
+        swarms.append((collection, PANEL_C_X[column], heights, areas))
+        if captured is not None:
+            ax.text(
+                PANEL_C_X[column],
+                1.065,
+                f"{captured[name]:.0f}%",
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                fontsize=30,
+                fontweight="bold",
+                color=color,
+            )
+    if captured is not None:
+        ax.axhline(
+            100 - TOP_CAPTURED,
+            color="#7f7f7f",
+            linestyle="--",
+            linewidth=2,
+            zorder=0,
+        )
+    ax.set_xlim(*PANEL_C_XLIM)
     ax.set_ylim([0, 100])
-    ax.set_xticks(range(len(PANEL_C_RANKINGS)))
+    ax.set_yticks(range(0, 101, 20))
+    ax.set_xticks(PANEL_C_X)
     ax.set_xticklabels([label for label, _ in PANEL_C_RANKINGS.values()])
     ax.set_ylabel("Predicted county risk percentile")
     ax.legend(
@@ -478,6 +757,11 @@ def plot_future_scenario_cases(
     fig,
     ax,
     scenario_labels=None,
+    tight_ylim=False,
+    violin_width=0.2,
+    gap=0.4,
+    legend_height=0.8,
+    legend_columns=1,
 ):
     # the main figure's labels, unless the caller passes its own
     if scenario_labels is None:
@@ -492,11 +776,12 @@ def plot_future_scenario_cases(
 
     n_scenarios = len(plot_scenarios)
 
-    width = 0.2
-    gap = 0.4
+    # the violins of a year are spread over -gap to +gap around the year
+    width = violin_width
     offsets = np.linspace(-gap, gap, n_scenarios)  # type: ignore
 
     violin_tops = {}
+    violin_bottoms = {}
     importation = scenario_tables.importation_for_year(
         importation_samples, importation_count_samples
     )
@@ -519,6 +804,7 @@ def plot_future_scenario_cases(
             lower = jnp.percentile(combined, 2.5)
             upper = jnp.percentile(combined, 97.5)
             violin_tops[(scenario, year)] = float(upper)
+            violin_bottoms[(scenario, year)] = float(lower)
 
             combined_vln = combined[
                 jnp.logical_and(
@@ -559,37 +845,6 @@ def plot_future_scenario_cases(
                 capthick=2,
             )
 
-            # print(
-            #     f"Year {year}, Scenario {scenario}: "
-            #     f"2.5th={lower:.1f}, 25th={jnp.percentile(combined, 25):.1f}, "
-            #     f"50th={jnp.median(combined):.1f}, mean={jnp.mean(combined):.1f}, 75th={jnp.percentile(combined, 75):.1f}, "
-            #     f"97.5th={upper:.1f}"
-            #     f"\nCounties with over 20 cases in median: {jnp.sum(jnp.median(combined_raw, axis=0) >= 20) / combined_raw.shape[1]}"
-            #     f"\nCounties with over 20 cases in 2.5th percentile: {jnp.sum(jnp.percentile(combined_raw, 2.5, axis=0) >= 20) / combined_raw.shape[1]}"
-            #     f"\nCounties with over 20 cases in 97.5th percentile: {jnp.sum(jnp.percentile(combined_raw, 97.5, axis=0) >= 20) / combined_raw.shape[1]}"
-            #     f"\nCounties with over 10 cases in median: {jnp.sum(jnp.median(combined_raw, axis=0) >= 10) / combined_raw.shape[1]}"
-            #     f"\nCounties with over 10 cases in 2.5th percentile: {jnp.sum(jnp.percentile(combined_raw, 2.5, axis=0) >= 10) / combined_raw.shape[1]}"
-            #     f"\nCounties with over 10 cases in 97.5th percentile: {jnp.sum(jnp.percentile(combined_raw, 97.5, axis=0) >= 10) / combined_raw.shape[1]}"
-            # )
-
-            # def calculate_top_10_percent_cases(sample_row):
-            #     """For a single posterior sample, calculate % of cases in top 10% of counties"""
-            #     threshold = jnp.percentile(sample_row, 90)  # 90th percentile for this sample
-            #     cases_in_top = jnp.sum(sample_row[sample_row >= threshold])  # sum cases >= threshold
-            #     total_cases = jnp.sum(sample_row)  # total cases this sample
-            #     return (cases_in_top / total_cases) * 100 if total_cases > 0 else 0.0
-
-            # # Apply to each posterior sample (each row of combined_raw)
-            # percent_in_top_10 = jnp.array([calculate_top_10_percent_cases(combined_raw[i, :])
-            #                                 for i in range(combined_raw.shape[0])])
-
-            # print(
-            #     f"\nPercent of cases in top 10% of counties (sample-by-sample):"
-            #     f"\n  Median: {jnp.median(percent_in_top_10):.1f}%"
-            #     f"\n  Mean: {jnp.mean(percent_in_top_10):.1f}%"
-            #     f"\n  95% CI: [{jnp.percentile(percent_in_top_10, 2.5):.1f}%, {jnp.percentile(percent_in_top_10, 97.5):.1f}%]"
-            # )
-
         labels.append(scenario_labels[scenario])
         vlns.append(vln)  # type: ignore
 
@@ -602,46 +857,70 @@ def plot_future_scenario_cases(
             vlns[3]["bodies"][0],
         ],
         labels=labels,
-        loc=(0.02, 0.8),
+        loc=(0.02, legend_height),
         edgecolor="black",
+        ncol=legend_columns,
     )
     ax.set_xticks(range(len(future_years)))
     ax.set_xticklabels(future_years)
     ax.set_xlabel("Year")
     ax.set_ylabel("Projected cases (N)")
     ax.set_yscale("log")
-    ax.set_ylim(50, None)
+    if not tight_ylim:
+        ax.set_ylim(50, None)
+    else:
+        # from the log tick (1, 2, ... 9 x a power of ten) just below the
+        # lowest violin to the one just above the highest
+        low, high = min(violin_bottoms.values()), max(violin_tops.values())
+        ax.set_ylim(*tight_log_limits(low, high))
     ax.yaxis.set_major_formatter(mtick.StrMethodFormatter("{x:,.0f}"))
 
-    # Add this section here - after all scenarios and years have been processed
-    print("\n" + "=" * 60)
-    print("CUMULATIVE CASES BY SCENARIO (2027-2030)")
-    print("=" * 60)
-    for scenario in plot_scenarios:
-        cumulative_samples = None
-        for year in future_years:
-            raw = all_future_samples[(scenario, year)]
 
-            imp, imp_count = importation(year)
-            combined_raw = raw * imp + imp_count
-            combined = jnp.sum(combined_raw, axis=1)
+def risk_class_values(percentiles):
+    """The value that colours each county of a risk-percentile map: the middle
+    of its class (10, 30, 50, 70 or 90), the classes being counts of counties
+    (outbreak_size.flag_discordance.risk_classes: the highest 20% of the n
+    counties with a percentile, then the next 20%, and so on), so the top
+    class is the set of counties the flags mark. A county with no percentile
+    stays NaN (grey). The classes differ from the edges of the percentile
+    (20, 40, 60, 80) by at most one county at each boundary."""
+    percentiles = np.asarray(percentiles, dtype=float)
+    values = np.full(len(percentiles), np.nan)
+    known = ~np.isnan(percentiles)
+    values[known] = 10 + 20 * risk_classes(percentiles[known])
+    return values
 
-            if cumulative_samples is None:
-                cumulative_samples = combined
-            else:
-                cumulative_samples += combined
 
-        print(f"\n{scenario_labels[scenario]}:")
-        print(f"  Median: {jnp.median(cumulative_samples):,.1f}")  # type: ignore
-        print(f"  Mean: {jnp.mean(cumulative_samples):,.1f}")  # type: ignore
-        print(
-            f"  95% CI: [{jnp.percentile(cumulative_samples, 2.5):,.1f}, {jnp.percentile(cumulative_samples, 97.5):,.1f}]"  # type: ignore
-        )
-    print("=" * 60 + "\n")
+def percentile_class_notes(rank, expected_cases):
+    """
+    For the five classes of a risk-percentile map (bottom 20% ... top 20%), the
+    range of the expected cases per county in each class, as the lines under the
+    labels of the colour bar. `rank` is the risk percentile (0 to 100) of every
+    county and `expected_cases` its expected cases (the mean over the draws); the
+    classes are those of the map (risk_class_values: counts of counties) and the
+    class limits are the smallest expected cases of the next class.
+    """
+    expected_cases = np.asarray(expected_cases, dtype=float)
+    classes = risk_classes(rank)
+    limits = [expected_cases[classes == k].min() for k in range(1, 5)]
+    notes = (
+        [f"<{limits[0]:.1f}"]
+        + [f"{a:.1f}–{b:.1f}" for a, b in zip(limits[:-1], limits[1:])]
+        + [f"≥{limits[-1]:.1f}"]
+    )
+    return notes
 
 
 def map_fips_code_data(
-    fips, vals, fig, ax, cbar_label, cbar_type, point_data=None
+    fips,
+    vals,
+    fig,
+    ax,
+    cbar_label,
+    cbar_type,
+    point_data=None,
+    percentile_notes=None,
+    cbar_inset=False,
 ):
     counties = gpd.read_file(
         os.path.join(data_dir, "cb_2020_us_county_20m.shp")
@@ -703,6 +982,9 @@ def map_fips_code_data(
     states = reposition_alaska_hawaii(states)
 
     if fips is not None:
+        if cbar_type == "percentile_risk":
+            # the classes of the map are counts of counties (risk_class_values)
+            vals = risk_class_values(vals)
         df = pd.DataFrame({"GEOID": fips, "value": vals})
     else:
         df = pd.DataFrame(
@@ -808,16 +1090,36 @@ def map_fips_code_data(
 
     if cbar_type is not None:
         sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-        cbar = fig.colorbar(
-            sm,
-            ax=ax,
-            shrink=0.7,
-            aspect=20,
-            pad=0.0,
-            extend="neither",
-            orientation="horizontal",
-        )
-        cbar.set_label(cbar_label, rotation=0, labelpad=0, fontsize=28)
+        if cbar_inset:
+            # a bar under the map, its label at one height under both maps
+            cbar = fig.colorbar(
+                sm,
+                cax=ax.inset_axes([0.15, -0.09, 0.7, 0.04]),
+                extend="neither",
+                orientation="horizontal",
+            )
+            ax.text(
+                0.5,
+                -0.56,
+                cbar_label,
+                transform=ax.transAxes,
+                ha="center",
+                va="top",
+                fontsize=34,
+            )
+            tick_size = 32
+        else:
+            cbar = fig.colorbar(
+                sm,
+                ax=ax,
+                shrink=0.7,
+                aspect=20,
+                pad=0.0,
+                extend="neither",
+                orientation="horizontal",
+            )
+            cbar.set_label(cbar_label, rotation=0, labelpad=0, fontsize=28)
+            tick_size = 24
 
         if cbar_type == "exemptions":
             # midpoint of each bucket (the bar spaces buckets evenly and
@@ -827,17 +1129,21 @@ def map_fips_code_data(
             cbar.set_ticklabels(
                 ["< 2.5%", "2.5%-5%", "5%-10%", "10%-15%", "15%-20%", "≥20%"]
             )
-            cbar.ax.tick_params(labelsize=24, rotation=-60, length=0)
+            cbar.ax.tick_params(labelsize=tick_size, rotation=-60, length=0)
         if cbar_type == "percentile_risk":
             cbar.set_ticks([20, 40, 60, 80, 100])
-            cbar.set_ticklabels(
-                ["Bottom 20%", "20%-40%", "40%-60%", "60%-80%", "Top 20%"]
-            )
-            cbar.ax.tick_params(labelsize=24, rotation=-60, length=0)
+            labels = ["Bottom 20%", "20%-40%", "40%-60%", "60%-80%", "Top 20%"]
+            if percentile_notes is not None:
+                labels = [
+                    f"{label}\n{note}"
+                    for label, note in zip(labels, percentile_notes)
+                ]
+            cbar.set_ticklabels(labels)
+            cbar.ax.tick_params(labelsize=tick_size, rotation=-60, length=0)
         if cbar_type == "probability":
             cbar.set_ticks([1e-4, 0.001, 0.01, 0.1, 1.0])
             cbar.set_ticklabels(["0.0001", "0.001", "0.01", "0.1", "1.0"])
-            cbar.ax.tick_params(labelsize=24, rotation=-60, length=0)
+            cbar.ax.tick_params(labelsize=tick_size, rotation=-60, length=0)
 
         if cbar_type == "count_buckets":
             cbar.set_ticks([0, 1, 2, 3, 4])
@@ -886,6 +1192,8 @@ def map_fips_code_data(
             bbox_to_anchor=(1.15, 0.035),
         )
 
+    if cbar_inset:
+        ax.set_anchor("N")  # the map hugs the top of its cell
     ax.set_axis_off()
     return fig, ax
 
@@ -1099,38 +1407,6 @@ def plot_excess_cases_vs_no_change(
     ax.set_yscale("symlog", linthresh=100)
     ax.yaxis.set_major_formatter(mtick.StrMethodFormatter("{x:,.0f}"))
 
-    # Print cumulative statistics
-    print("\n" + "=" * 60)
-    print("CUMULATIVE EXCESS CASES VS NO CHANGE (2027-2030)")
-    print("=" * 60)
-    for scenario in plot_scenarios:
-        cumulative_excess = None
-        for year in future_years:
-            raw_scenario = all_future_samples[(scenario, year)]
-
-            imp, imp_count = importation(year)
-            combined_scenario = raw_scenario * imp + imp_count
-            total_scenario = jnp.sum(combined_scenario, axis=1)
-
-            raw_no_change = all_future_samples[("no_change", year)]
-            combined_no_change = raw_no_change * imp + imp_count
-            total_no_change = jnp.sum(combined_no_change, axis=1)
-
-            excess = total_scenario - total_no_change
-
-            if cumulative_excess is None:
-                cumulative_excess = excess
-            else:
-                cumulative_excess += excess
-
-        print(f"\n{scenario_labels[scenario]}:")
-        print(f"  Median: {jnp.median(cumulative_excess):,.1f}")  # type: ignore
-        print(f"  Mean: {jnp.mean(cumulative_excess):,.1f}")  # type: ignore
-        print(
-            f"  95% CI: [{jnp.percentile(cumulative_excess, 2.5):,.1f}, {jnp.percentile(cumulative_excess, 97.5):,.1f}]"  # type: ignore
-        )
-    print("=" * 60 + "\n")
-
 
 def create_supplemental_excess_cases_figure(
     future_years,
@@ -1333,13 +1609,13 @@ WORLD_MODELS = {
 
 def validation_year_worlds(year, observed, import_df, headline):
     """The curves of the simulated worlds of a validation year, from the
-    draws of the headline models trained on the years before it, seeded from
-    what is known before the year (future_seeding.validation_seeding), and
-    the observed curves of the year: {"worlds": {model: {"all", "outbreak"}},
-    "imports": the worlds of the imports alone, "observed": {"all",
-    "outbreak"}}."""
-    places, keep, _ = validation_year_rows(
-        year, output_dir, import_df, observed, params["seed"], list(COVARIATES)
+    draws of the headline models trained on the years before it, seeded by the
+    importation model of script 08 as it is (the probability that each place
+    is seeded and its expected imports), and the observed curves of the year:
+    {"worlds": {model: {"all", "outbreak"}}, "imports": the worlds of the
+    imports alone, "observed": {"all", "outbreak"}}."""
+    places, keep = validation_year_rows(
+        year, output_dir, import_df, observed, list(COVARIATES)
     )
     design = headline.statistical
     size_statistical = np.asarray(
@@ -1361,37 +1637,26 @@ def validation_year_worlds(year, observed, import_df, headline):
         ),
         dtype=np.float64,
     )[::WORLD_STEP]
+    mechanistic_file = load_samples(
+        os.path.join(
+            output_dir,
+            "predictive_final_outbreak_size_predictions_"
+            f"{training_years(headline.mechanistic_start_year, year)}.npz",
+        )
+    )
     size_mechanistic = np.asarray(
-        keep_rows(
-            load_samples(
-                os.path.join(
-                    output_dir,
-                    "predictive_final_outbreak_size_predictions_"
-                    f"{training_years(headline.mechanistic_start_year, year)}.npz",
-                )
-            )["cases"],
-            keep,
-            f"{year} mechanistic",
-        ),
+        keep_rows(mechanistic_file["cases"], keep, f"{year} mechanistic"),
         dtype=np.float64,
     )[::WORLD_STEP]
     probability = np.vstack(
-        places["importation_probability_samples"].to_numpy()
+        list(places["importation_probability_samples"].to_numpy())
     ).T[::WORLD_STEP]
-    counts = np.vstack(places["expected_importations_samples"].to_numpy()).T[
-        ::WORLD_STEP
-    ]
-    seeding = validation_seeding(
+    counts = np.vstack(
+        list(places["expected_importations_samples"].to_numpy())
+    ).T[::WORLD_STEP]
+    seeded, imports = draw_seeding(
         probability,
         counts,
-        data_dir,
-        year,
-        params["future_seeding"],
-        params["seed"],
-    )
-    print(seeding.describe(year))
-    seeded, imports = draw_seeding(
-        *seeding(year),
         np.random.default_rng(
             [params["seed"], year, VALIDATION_WORLDS_STREAM]
         ),
@@ -1401,6 +1666,7 @@ def validation_year_worlds(year, observed, import_df, headline):
         seeded,
         imports,
     )
+    report_worlds_without_curve(year, worlds)
     return {
         "worlds": worlds,
         "imports": imports_alone,
@@ -1408,24 +1674,38 @@ def validation_year_worlds(year, observed, import_df, headline):
             "all": observed_curve(places["cases"].to_numpy()),
             "outbreak": observed_curve(
                 places["cases_outbreak"].fill_null(0).to_numpy(),
-                among_cases=True,
+                kept=places["cases"].fill_null(0).to_numpy() >= 1,
             ),
         },
     }
+
+
+def report_worlds_without_curve(year, worlds):
+    """Print how many simulated worlds of each model have no outbreak curve
+    (fewer than two seeded places, or no outbreak cases in them): the band
+    leaves them out."""
+    for model, curves in worlds.items():
+        missing = int(np.isnan(curves["outbreak"][:, 0]).sum())
+        print(
+            f"{year} {model}: {missing} of {len(curves['outbreak'])} "
+            "simulated worlds have no outbreak curve"
+        )
 
 
 def later_year_worlds(
     places,
     size_statistical,
     size_mechanistic,
+    mean_mechanistic,
     import_probability,
     expected_imports,
     year,
 ):
     """The same as validation_year_worlds for a year that is not a validation
     year of the table (2026), from the draws in memory and seeded as panel b
-    of the figure is (the places per import at its trend, the imports of 2025
-    with their spread)."""
+    of the figure is (the places per import at its trend and the imports of
+    2025, each with its spread, the places beyond the imports placed by the
+    local risk of each model). Both models have the same imports in a world."""
     seeding = make_future_seeding(
         import_probability[::WORLD_STEP],
         expected_imports[::WORLD_STEP],
@@ -1433,19 +1713,24 @@ def later_year_worlds(
         params["future_seeding"],
         params["seed"],
     )
-    print(seeding.describe(year))
-    seeded, imports = draw_seeding(
-        *seeding(year),
-        np.random.default_rng([params["seed"], year, LATER_WORLDS_STREAM]),
-    )
-    worlds, imports_alone = year_world_curves(
-        {
-            STATISTICAL: size_statistical[::WORLD_STEP],
-            MECHANISTIC: size_mechanistic[::WORLD_STEP],
-        },
-        seeded,
-        imports,
-    )
+    risk = {
+        STATISTICAL: size_statistical.mean(axis=0),
+        MECHANISTIC: mean_mechanistic,
+    }
+    worlds = {}
+    for model, size in (
+        (STATISTICAL, size_statistical[::WORLD_STEP]),
+        (MECHANISTIC, size_mechanistic[::WORLD_STEP]),
+    ):
+        seeded, imports = draw_seeding(
+            *seeding(year, risk=risk[model]),
+            np.random.default_rng([params["seed"], year, LATER_WORLDS_STREAM]),
+        )
+        curves, imports_alone = year_world_curves(
+            {model: size}, seeded, imports
+        )
+        worlds[model] = curves[model]
+        report_worlds_without_curve(year, {model: curves[model]})
     return {
         "worlds": worlds,
         "imports": imports_alone,
@@ -1453,7 +1738,7 @@ def later_year_worlds(
             "all": observed_curve(places["cases"].to_numpy()),
             "outbreak": observed_curve(
                 places["cases_outbreak"].fill_null(0).to_numpy(),
-                among_cases=True,
+                kept=places["cases"].fill_null(0).to_numpy() >= 1,
             ),
         },
     }
@@ -1516,7 +1801,7 @@ def scenario_world_curves(all_future_samples, seeding, scenarios):
     return curves
 
 
-def plot_world_panel(ax, panel, log_x):
+def plot_world_panel(ax, panel: dict, log_x):
     """One validation panel of simulated worlds on `ax` (see world_panel):
     the observed cases (black dashed, the single years thin), the simulated
     worlds of the two models (median, 95% band, the single worlds faint when
@@ -1527,7 +1812,7 @@ def plot_world_panel(ax, panel, log_x):
     def draw(curve):
         return top_share(curve)[-len(x) :] if log_x else top_share(curve)
 
-    def draw_band(median, lower, upper, color, width):
+    def draw_band(color, width, median, lower, upper):
         ax.fill_between(
             x, draw(upper), draw(lower), color=color, alpha=0.18, linewidth=0
         )
@@ -1541,9 +1826,9 @@ def plot_world_panel(ax, panel, log_x):
     for model, color in WORLD_MODELS.items():
         for world in (panel["worlds"] or {}).get(model, []):
             ax.plot(x, draw(world), color=color, linewidth=0.8, alpha=0.2)
-        draw_band(*panel["models"][model], color, 3)
+        draw_band(color, 3, *panel["models"][model])
     if panel["imports"] is not None:
-        draw_band(*panel["imports"], IMPORTS_COLOR, 2.5)
+        draw_band(IMPORTS_COLOR, 2.5, *panel["imports"])
     ax.plot(
         x,
         draw(panel["observed"]),
@@ -1571,7 +1856,7 @@ def world_legend(ax, with_imports):
         *[
             Line2D(
                 [], [], color=color, linewidth=3,
-                label=f"{model.split()[0]} model, simulated worlds\n(median and 95% band)",
+                label=f"{model.split()[0]} model, simulated worlds",
             )
             for model, color in WORLD_MODELS.items()
         ],
@@ -1580,7 +1865,7 @@ def world_legend(ax, with_imports):
         handles.append(
             Line2D(
                 [], [], color=IMPORTS_COLOR, linewidth=2.5,
-                label="Imports alone, simulated worlds\n(median and 95% band)",
+                label="Imports alone, simulated worlds",
             )
         )  # fmt: skip
     ax.legend(
@@ -1599,9 +1884,11 @@ def plot_case_concentration_worlds(
     """
     The case-concentration figure of simulated worlds, in three rows (see the
     block above): row 1 the cases with imports among all the counties, row 2
-    the outbreak cases among the counties with outbreak cases, row 3 the
-    scenarios of 2027, 2030 and 2027-2030 (the median simulated future of each,
-    the baseline with its 95% band). `validation_panels` and `outbreak_panels`
+    the outbreak cases among the introductions (the observed counties with a
+    case, the seeded counties of a world, those without outbreak cases
+    included), row 3 the
+    scenarios of 2027, 2030 and 2027-2030 (the median simulated future of each
+    with its 95% band). `validation_panels` and `outbreak_panels`
     are the two world_panels of the row (2022-2025 and 2026); `scenario_curves`
     is scenario_world_curves. `log_rows` says which rows have a logarithmic x
     axis (the outbreak row ranks about 200 counties, so a log axis only adds
@@ -1654,15 +1941,14 @@ def plot_case_concentration_worlds(
             median, lower, upper = by_panel[key]
             color = scenario_colors[scenario]
             cut = lambda c: top_share(c)[-len(x) :]
-            if scenario == "baseline":
-                ax.fill_between(
-                    x,
-                    cut(upper),
-                    cut(lower),
-                    color=color,
-                    alpha=0.13,
-                    linewidth=0,
-                )
+            ax.fill_between(
+                x,
+                cut(upper),
+                cut(lower),
+                color=color,
+                alpha=0.13,
+                linewidth=0,
+            )
             ax.plot(
                 x, cut(median), color=color, linewidth=2.6,
                 label=scenario_labels[scenario],
@@ -1681,14 +1967,6 @@ def plot_case_concentration_worlds(
         ax.set_xlabel("Top % of counties")
     bottom[0].set_ylabel("% of cases")
     handles, _ = bottom[0].get_legend_handles_labels()
-    if "baseline" in scenario_curves:
-        handles.append(
-            Patch(
-                facecolor=scenario_colors["baseline"],
-                alpha=0.3,
-                label=f"95% band of the simulated futures\n({scenario_labels['baseline']})",
-            )
-        )
     bottom[0].legend(
         handles=handles, loc="lower right", edgecolor="black", fontsize=18
     )
@@ -1720,7 +1998,7 @@ if __name__ == "__main__":
     # the inputs that only the 2026 panels read: stop here, before the large
     # files are loaded, if one is missing, and say which script makes it
     headline = read_headline_models(
-        os.path.join(output_dir, HEADLINE_FILE_NAME), fig_dir=fig_dir
+        os.path.join(output_dir, HEADLINE_FILE_NAME)
     )
     design = headline.statistical
     HEADLINE_MODEL = design.name
@@ -1762,15 +2040,20 @@ if __name__ == "__main__":
             + "\n".join(f"  {p} (made by {by})" for p, by in absent.items())
         )
 
-    # panels: a (performance), b and c (2026), d and e (maps), f (scenarios)
-    fig = plt.figure(figsize=(20, 30))
-    grid = fig.add_gridspec(4, 2, height_ratios=[0.9, 1, 1, 0.9])
-    ax_a = fig.add_subplot(grid[0, :])
-    ax_b = fig.add_subplot(grid[1, 0])
-    ax_c = fig.add_subplot(grid[1, 1])
-    ax_d = fig.add_subplot(grid[2, 0])
-    ax_e = fig.add_subplot(grid[2, 1])
-    ax_f = fig.add_subplot(grid[3, :])
+    # panels: a (risk percentiles of 2026), b (simulated worlds of 2026), c
+    # (performance), d and e (maps), f (scenarios)
+    fig = plt.figure()
+    rows = rows_grid(fig, FIGURE_ROWS)
+    top_row = rows[0].subgridspec(
+        1, 2, width_ratios=[1.45, 1], wspace=TOP_ROW_WSPACE
+    )
+    map_row = rows[4].subgridspec(1, 2, wspace=0.0)
+    ax_a = fig.add_subplot(top_row[0])
+    ax_b = fig.add_subplot(top_row[1])
+    ax_c = fig.add_subplot(rows[2])
+    ax_d = fig.add_subplot(map_row[0])
+    ax_e = fig.add_subplot(map_row[1])
+    ax_f = fig.add_subplot(rows[6])
 
     for temp in [ax_a, ax_b, ax_c, ax_d, ax_e, ax_f]:
         temp.spines["top"].set_visible(False)
@@ -1783,9 +2066,9 @@ if __name__ == "__main__":
             spine.set_position(("outward", 5))
         temp.set_axisbelow(True)
 
-    # panel a: the performance of the two models in S1 (the earlier years) and
-    # in the later year (the headline table of that year); not drawn when only
-    # the case-concentration figure is wanted
+    # panel c: the performance of the two models and the two comparators in S1
+    # (the earlier years) and in the later year (the headline table of that
+    # year); not drawn when only the case-concentration figure is wanted
     if not args.only_concentration:
         s1 = pl.read_csv(
             os.path.join(
@@ -1793,16 +2076,45 @@ if __name__ == "__main__":
                 "supplemental_data_s1_county_level_prediction_scoring.csv",
             )
         )
+        headline_2026 = pl.read_csv(
+            HEADLINE_2026_TABLE,
+            schema_overrides={"Evaluation year": pl.String},
+        ).filter(pl.col("Evaluation year") == str(LATER_YEAR))
+        s1_2026 = pl.read_csv(
+            os.path.join(
+                fig_dir,
+                "supplemental_data_s1_county_level_prediction_scoring.csv",
+            ),
+            schema_overrides={"Evaluation year": pl.String},
+        ).filter(pl.col("Evaluation year") == str(LATER_YEAR))
+        # S1 repeats the rows of 2026 of the headline table; a stale S1
+        # (append_window_to_s1.py not rerun after the table) must stop the figure
+        keys = ["Model", "Condition"]
+        shared = [c for c in headline_2026.columns if c in s1_2026.columns]
+        if (
+            not headline_2026.sort(keys)
+            .select(shared)
+            .equals(s1_2026.sort(keys).select(shared))
+        ):
+            raise ValueError(
+                "S1's rows of 2026 differ from table_headline_2026_validation.py's;"
+                " rerun analysis/append_window_to_s1.py"
+            )
         performance = performance_values(
             s1,
             pl.read_csv(HEADLINE_2026_TABLE),
-            {"Statistical": HEADLINE_MODEL, "Mechanistic": MECHANISTIC_MODEL},
+            {
+                "Statistical": HEADLINE_MODEL,
+                "Mechanistic": MECHANISTIC_MODEL,
+                "Vaccine coverage only": COVERAGE_RANK_MODEL_NAME,
+                "Prior cases": PRIOR_CASES_MODEL_NAME,
+            },
             PERFORMANCE_LEVEL,
             EARLIER_WINDOW,
             LATER_YEAR,
         )
-        plot_performance_bars(
-            ax_a, performance, EARLIER_WINDOW, str(LATER_YEAR)
+        plot_performance_bars_all_cases(
+            ax_c, performance, EARLIER_WINDOW, str(LATER_YEAR)
         )
 
     import_df = pl.read_csv(
@@ -1825,8 +2137,8 @@ if __name__ == "__main__":
         importation_probability_samples=pl.Series(probability_samples),
         expected_importations_samples=pl.Series(count_samples),
     )
-    # --- panels b and c: 2026 so far. The headline model and the mechanistic
-    # model, trained on 2019-2025, against the cases of 2026 (to September)
+    # --- panels a and b: 2026 so far. The headline model and the mechanistic
+    # model, each trained on its own window up to 2025, against the cases of 2026 (the place-level case data run to September)
     analysis_2026 = observed_county_years(
         pl.read_csv(
             os.path.join(data_dir, "analysis_dataset_with_2026.csv"),
@@ -1837,12 +2149,11 @@ if __name__ == "__main__":
             schema_overrides={"fips": pl.String},
         ),
     )
-    places_2026, keep_2026, _ = validation_year_rows(
+    places_2026, keep_2026 = validation_year_rows(
         LATER_YEAR,
         output_dir,
         import_df,
         analysis_2026,
-        params["seed"],
         list(COVARIATES),
     )
     observed_2026 = int(
@@ -1870,11 +2181,19 @@ if __name__ == "__main__":
         keep_rows(mechanistic_file["coverage"], keep_2026, "2026 coverage")[0],
         dtype=float,
     )
+    # the mechanistic model's mean (its mu), the risk that places the seeds beyond
+    # the imports, as in the tables of 2026 (table_headline_2026_validation.py)
+    mean_mechanistic = np.asarray(
+        keep_rows(
+            mechanistic_file["mean"], keep_2026, "2026 mechanistic mean"
+        )[0],
+        dtype=float,
+    )
     expected_imports = np.vstack(
-        places_2026["expected_importations_samples"].to_numpy()
+        list(places_2026["expected_importations_samples"].to_numpy())
     ).T
     import_probability = np.vstack(
-        places_2026["importation_probability_samples"].to_numpy()
+        list(places_2026["importation_probability_samples"].to_numpy())
     ).T
     assert (
         size_statistical.shape
@@ -1882,10 +2201,11 @@ if __name__ == "__main__":
         == expected_imports.shape
     ), "the draws of the 2026 places do not line up"
 
-    # panel b: the seeding of 2026 (the places with cases per import and the
-    # imports of 2025 with their spread, as the projections of panel f; the
-    # level of the imports of the year is a draw's own), the same seeding drawn
-    # for both models
+    # the seeding of 2026 (the places with cases per import and the
+    # imports of 2025, each with its spread, as the projections of panel f; the
+    # levels of a year are a draw's own, the same for both models). The places
+    # beyond the imports are placed by the local risk of each model, the
+    # outbreak size it predicts for the place
     seeding_2026 = make_future_seeding(
         import_probability,
         expected_imports,
@@ -1893,47 +2213,94 @@ if __name__ == "__main__":
         params["future_seeding"],
         params["seed"],
     )
-    print(seeding_2026.describe(LATER_YEAR))
-    probability_2026, imports_2026 = seeding_2026(LATER_YEAR)
-    totals = {
-        name: seeded_total_draws(
-            size,
-            probability_2026,
-            imports_2026,
-            np.random.default_rng([params["seed"], LATER_YEAR, 3]),
-        )
-        for name, size in (
-            ("Statistical", size_statistical),
-            ("Mechanistic", size_mechanistic),
-        )
+    risk_2026 = {
+        "Statistical": size_statistical.mean(axis=0),
+        "Mechanistic": mean_mechanistic,
     }
+    seeds_2026 = {}
+    for name, risk in risk_2026.items():
+        seeds_2026[name] = seeding_2026(LATER_YEAR, risk=risk)
+        print(f"{name}: {seeding_2026.describe(LATER_YEAR, risk=risk)}")
+    totals = {}
+    for name, size in (
+        ("Statistical", size_statistical),
+        ("Mechanistic", size_mechanistic),
+    ):
+        rng = np.random.default_rng([params["seed"], LATER_YEAR, 3])
+        probability_2026, imports_2026 = seeds_2026[name]
+        totals[name] = seeded_total_draws(
+            size, probability_2026, imports_2026, rng
+        )
     for name, draws in totals.items():
         lower, median, upper = np.percentile(draws, [2.5, 50, 97.5])
         print(
-            f"{LATER_YEAR} cases, {name}: median {median:,.0f}, 95% interval "
+            f"{LATER_YEAR} cases, {name}: median {median:,.0f}, mean {draws.mean():,.0f}, 95% interval "
             f"[{lower:,.0f}, {upper:,.0f}]; observed (national) "
             f"{NATIONAL_CASES_2026:,} "
             f"({100 * (draws <= NATIONAL_CASES_2026).mean():.1f}th percentile)"
         )
-    plot_2026_totals(
-        ax_b,
-        NATIONAL_CASES_2026,
-        totals["Statistical"],
-        totals["Mechanistic"],
-    )
 
-    # panel c: the rank of every place against its cases of 2026 so far
+    # panel a: the rank of every place against its cases of 2026 so far, by
+    # the expected cases of the seeding above (each model's own)
+    probability_statistical, imports_statistical = seeds_2026["Statistical"]
+    probability_mechanistic, imports_mechanistic = seeds_2026["Mechanistic"]
     percentiles_2026 = {
         "Statistical": risk_percentile(
-            size_statistical * import_probability + expected_imports
+            size_statistical * probability_statistical + imports_statistical
         ),
         "Mechanistic": risk_percentile(
-            size_mechanistic * import_probability + expected_imports
+            size_mechanistic * probability_mechanistic + imports_mechanistic
         ),
         "Vaccine coverage only": percentile_of_scores(-coverage_2026),
     }
-    swarms_c = plot_2026_risk_percentiles(
-        ax_c, places_2026["cases"].to_numpy(), percentiles_2026
+    # the prior-cases benchmark of S1 (the cases of each place in 2011-2025);
+    # places with the same count are ranked among themselves by the vaccine
+    # coverage (lower coverage = higher), a fraction below 1 that never
+    # reorders two different counts (the S1 row ranks them as tied)
+    case_history = pl.concat(
+        [
+            pl.read_csv(
+                os.path.join(data_dir, name),
+                schema_overrides={"fips": pl.String},
+            ).select("state", "county", "fips", "year", "cases")
+            for name in (
+                "analysis_dataset_with_2026.csv",
+                "missing_counties_with_2026.csv",
+            )
+        ]
+    ).with_columns(
+        place=place_key(pl.col("fips"), pl.col("state"), pl.col("county"))
+    )
+    prior_cases = prior_cases_score(
+        case_history,
+        places_2026.select(
+            place_key(pl.col("fips"), pl.col("state"), pl.col("county")).alias(
+                "place"
+            )
+        )["place"],
+        LATER_YEAR,
+    )
+    percentiles_2026["Prior cases"] = percentile_of_scores(
+        prior_cases + 0.99 * percentiles_2026["Vaccine coverage only"] / 100
+    )
+    cases_2026 = places_2026["cases"].to_numpy()
+    # the share of the cases in the top of a ranking counts the places with the
+    # same number of prior cases as tied (a tie that crosses the cutoff is left out); only the
+    # dots of the panel are ordered by the vaccine coverage
+    percentiles_captured = {
+        **percentiles_2026,
+        "Prior cases": percentile_of_scores(prior_cases),
+    }
+    captured_2026 = {
+        name: cases_captured(percentile, cases_2026, TOP_CAPTURED)
+        for name, percentile in percentiles_captured.items()
+    }
+    print(
+        f"% of the {LATER_YEAR} cases in the top {TOP_CAPTURED}% of the places:",
+        {name: round(share, 1) for name, share in captured_2026.items()},
+    )
+    swarms_a = plot_2026_risk_percentiles(
+        ax_a, cases_2026, percentiles_2026, captured_2026
     )
     # the simulated worlds of 2026, for the case-concentration figure (before
     # the draws are deleted)
@@ -1941,10 +2308,18 @@ if __name__ == "__main__":
         places_2026,
         size_statistical,
         size_mechanistic,
+        mean_mechanistic,
         import_probability,
         expected_imports,
         LATER_YEAR,
     )
+    world_panel_2026 = world_panel(
+        f"All cases, {LATER_YEAR}",
+        [worlds_2026],
+        "all",
+        show_worlds=True,
+    )
+    plot_worlds_2026(ax_b, world_panel_2026)
     del (
         size_statistical,
         size_mechanistic,
@@ -1975,6 +2350,7 @@ if __name__ == "__main__":
         data_dir,
         params["future_seeding"],
         params["seed"],
+        risk_by_year=baseline_risk_by_year(output_dir, GLOBALS_PRIOR_SD),
     )
     for seeded_year in (2027, 2028, 2029, 2030):
         print(seeding.describe(seeded_year))
@@ -1994,6 +2370,7 @@ if __name__ == "__main__":
         cbar_label="Probability of ≥1 international importation",
         cbar_type="probability",
         point_data=None,
+        cbar_inset=True,
     )
 
     future_years_plot = [2027, 2028, 2029, 2030]
@@ -2042,25 +2419,20 @@ if __name__ == "__main__":
     plot_case_concentration_worlds(
         validation_panels=[
             world_panel(
-                f"All cases, validation {EARLIER_WINDOW}",
+                f"All cases, {EARLIER_WINDOW}",
                 worlds_validation,
                 "all",
             ),
-            world_panel(
-                f"All cases, validation {LATER_YEAR}\n(to September)",
-                [worlds_2026],
-                "all",
-                show_worlds=True,
-            ),
+            world_panel_2026,
         ],
         outbreak_panels=[
             world_panel(
-                f"Outbreak cases, validation {EARLIER_WINDOW}",
+                f"Outbreak cases, {EARLIER_WINDOW}",
                 worlds_validation,
                 "outbreak",
             ),
             world_panel(
-                f"Outbreak cases, validation {LATER_YEAR}\n(to September)",
+                f"Outbreak cases, {LATER_YEAR}",
                 [worlds_2026],
                 "outbreak",
                 show_worlds=True,
@@ -2100,16 +2472,25 @@ if __name__ == "__main__":
         importation_count_samples=importation_count_samples_scaled,
         fig=fig,
         ax=ax_f,
+        tight_ylim=True,
+        violin_width=0.14,
+        gap=0.28,
+        # the legend starts above the tips of the violins of the first years
+        legend_height=0.9,
+        legend_columns=2,
     )
+    # room above the violins for the two-column legend
+    ax_f.set_ylim(top=ax_f.get_ylim()[1] * 1.5)
 
     map_fips_code_data(
         df["fips"],
         df["unconditioned_count_rank"],
         fig,
         ax_e,
-        cbar_label="Outbreak risk percentile",
+        cbar_label="County risk percentile",
         cbar_type="percentile_risk",
         point_data=None,
+        cbar_inset=True,
     )
 
     supplemental_df = df.select(
@@ -2119,16 +2500,16 @@ if __name__ == "__main__":
         os.path.join(fig_dir, "table_supplemental_model_projections.csv")
     )
 
-    panel_letter(ax_a, "a", y=1.3)
-    panel_letter(ax_b, "b", x=-0.12)
-    panel_letter(ax_c, "c", x=-0.12)
-    panel_letter(ax_d, "d")
-    panel_letter(ax_e, "e")
-    panel_letter(ax_f, "f", x=-0.025, y=1.1)
-
-    fig.tight_layout()
-    # the dots of panel c are spread for the size its axes have now
-    layout_swarms(ax_c, swarms_c)
+    place_panel_letters(fig, (ax_a, ax_b, ax_c, ax_d, ax_e, ax_f))
+    # the dots of panel a are spread for the size its axes have now
+    layout_swarms(ax_a, swarms_a)
+    compress_swarms(swarms_a, MAX_SWARM_SPREAD)
+    print(
+        "panel a: space between neighbouring columns of dots (points):",
+        [round(g, 1) for g in column_clearances(ax_a)],
+        "; between the labels of the columns:",
+        [round(g, 1) for g in label_gaps(ax_a)],
+    )
 
     fig.savefig(
         os.path.join(fig_dir, "figure_validation_and_risk_projections.png"),

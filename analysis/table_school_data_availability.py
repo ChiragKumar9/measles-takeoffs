@@ -14,6 +14,8 @@ import os
 
 import polars as pl
 
+from outbreak_size.console import report_table
+
 root = os.path.dirname(os.path.dirname(__file__))
 output_dir = os.path.join(root, "outputs", "school_vaccination")
 
@@ -96,7 +98,14 @@ table = (
 table.write_csv(
     os.path.join(output_dir, "school_data_availability_by_year.csv")
 )
+report_table(
+    table.drop("states"),
+    os.path.join(output_dir, "school_data_availability_by_year.csv"),
+    "School-level vaccination data availability by year",
+    "For each year: the schools and counties with school-level MMR data, and how many of the counties with measles cases (and of their cases) have school data. "
+    "The states are listed after this table.",
+    max_rows=30,
+)
 pl.Config.set_tbl_rows(30)
 pl.Config.set_fmt_str_lengths(200)
-print(table.drop("states"))
 print(table.select("year", "n_states", "states"))

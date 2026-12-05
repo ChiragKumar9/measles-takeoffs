@@ -109,7 +109,7 @@ def test_pooling_recovers_each_groups_own_coefficient():
     assert estimates[0] < estimates[1] < estimates[2]
 
 
-def test_the_spatial_model_still_recovers_the_coefficient_without_spatial_structure():
+def test_the_spatial_model_recovers_the_coefficient_without_spatial_structure():
     """Counties on a 6 x 6 grid, each seen 15 times, with no spatial effect in
     the data: the CAR terms must not move the coefficient away from the
     truth."""

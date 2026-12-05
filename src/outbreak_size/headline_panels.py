@@ -17,7 +17,7 @@ PERFORMANCE_METRICS = {
     "AUC": "AUROC, {level}+ (%)",
     "Sensitivity": "Sensitivity, {level}+, top 20% (%)",
     "Specificity": "Specificity, {level}+, top 20% (%)",
-    "AUPRC": "AUPRC, {level}+ (%)",
+    "Average\nprecision": "Average precision, {level}+ (%)",
     "PPV": "PPV, {level}+, top 20% (%)",
     "NPV": "NPV, {level}+, top 20% (%)",
 }

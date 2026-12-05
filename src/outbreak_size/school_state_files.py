@@ -2,8 +2,8 @@
 School-level vaccination files published by states (the "state files" of the
 school-data zip), put in the layout of school_vaccination.py (`standardize`).
 
-Fifteen readers, one parse function each (parse_<state>), in the order they
-were written: Maryland (kindergarten MMR, every school), New York (all grades,
+Fifteen readers, one parse function each (parse_<state>): Maryland
+(kindergarten MMR, every school), New York (all grades,
 school-wide measles rate, no enrollment), California (kindergarten MMR, mostly
 as bands such as "≥95%"), South Carolina (45-day report PDFs: all grades, the
 share of students with the required immunizations, not MMR), Ohio, Iowa (PDFs,
@@ -33,6 +33,7 @@ Rules that are the same in all the readers
 import html
 import io
 import re
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -242,7 +243,7 @@ def log_rows(log, df, state, step, action, reason):
 
 def school_type(text):
     text = None if text is None else str(text).strip().lower()
-    return {"public": "PUBLIC", "private": "PRIVATE"}.get(text)
+    return {"public": "PUBLIC", "private": "PRIVATE"}.get(text)  # type: ignore
 
 
 def header_row(frame, first_cell, limit=15):
@@ -750,6 +751,7 @@ def parse_south_carolina(text, log=None):
                 if SC_SCHOOL_START.match(line):
                     unparsed.append(line.strip())
                 continue
+        assert match is not None
         parts = re.split(r"\s{2,}", match.group("rest").strip())
         name, city, grades = (
             (parts + [None, None, None])[:3]
@@ -1091,9 +1093,11 @@ def _ia_attach_text(items):
         x_open = x is not None and not x["name"]
         y_open = y is not None and not y["name"]
         if x_open and y_open:
+            assert x is not None and y is not None
             n = min(len(text), max(0, 2 - len(x["head"])))
             x["tail"], y["head"] = text[:n], text[n:]
         elif x_open:
+            assert x is not None
             x["tail"] = text
         elif y is not None:
             y["head"] = text
@@ -1133,8 +1137,8 @@ def parse_iowa(text, year_start=None, log=None):
         * The unit is the school, except about 40 rows a year named "... School District"
           ("Mid-Prairie Comm School District", enrollment 2 to 650): these are entries of
           the district itself, not of a building (students not assigned to a school; the file
-          does not say). unit = "district" for them; they are kept, and the lead decides
-          whether to use them (their rates, when not suppressed, are often low: 45-85).
+          does not say). unit = "district" for them; they are kept and marked as districts,
+          so that they can be excluded or kept downstream (their rates, when not suppressed, are often low: 45-85).
         * A school with a total enrollment of 100 or less is suppressed: certificate count
           and rate are "S" (the footnote says "less than 100" in 2021-22 and 2022-23 and
           "100 or less" later; the enrollment is still printed).
@@ -1319,8 +1323,7 @@ def parse_iowa(text, year_start=None, log=None):
 #       enrollment is censored (the sum is then unknown).
 #     * County: the county of the file's own "County" column (Excel) or of the
 #       county word after the school name in the PDF row. Every row of every
-#       file has one; no municipality lookup is needed (the earlier scratch work
-#       did not use one either). The label is the county name; ssf.attach_counties
+#       file has one; no municipality lookup is needed. The label is the county name; ssf.attach_counties
 #       raises for a name that is not a county of Maine.
 #     * A row can be a reporting unit instead of one school ("MSAD #20", "RSU 25",
 #       "Auburn School Department", "Union Elementary"). The file does not say
@@ -1547,7 +1550,7 @@ def parse_me_excel(frame, year_start, log=None):
             totals.append(name)
             if kind == "number":
                 value = parse_number(
-                    _me_text(row[assessed_c]).replace(",", "")
+                    _me_text(row[assessed_c]).replace(",", "")  # type: ignore
                 )
                 if ME_STATEWIDE_NAME.match(name):
                     printed = value
@@ -1560,7 +1563,7 @@ def parse_me_excel(frame, year_start, log=None):
         count = (
             None
             if kind != "number"
-            else parse_number(_me_text(row[assessed_c]).replace(",", ""))
+            else parse_number(_me_text(row[assessed_c]).replace(",", ""))  # type: ignore
         )
         if kind == "none" or count == 0:
             nokinder.append(name)
@@ -2116,14 +2119,15 @@ def parse_wisconsin(frame, year_start=None, log=None):
 # One row per facility x school year x survey x vaccine x metric. Columns used: ID, Site_Name, District_Name,
 # Facility_Type, County, Survey_Type, Vaccine, Metric, Value_Percent, Enrollment, Year ("2025/2026").
 # The parser takes the table of one file read WITH its header (every column as text; a BOM on the first
-# column name is ignored; it may be pre-filtered to the Kindergarten/MMR rows, as read_co.py does to save
-# memory) and one year_start.
+# column name is ignored; it may be pre-filtered to the Kindergarten/MMR rows,
+# as analysis/read_school_state_files.py does to save memory) and one
+# year_start.
 #
 # Rows kept: Survey_Type == "Kindergarten", Vaccine == "MMR", Metric == "Fully Immunized" (the percentage of
 # the facility's kindergarten enrollment fully immunized for MMR; the other metrics are In Process, Incomplete
 # Record, Medical / Nonmedical Exemption, No Record and are not used), Year == "<y>/<y+1>".
 #
-# Assumptions (the lead should know them)
+# Assumptions
 #     * Enrollment is the "Enrollment" of the kindergarten record (the number of kindergarten students).
 #     * Only Facility_Type "Public School" and "Private School" are kept. Kindergarten records of "Child
 #       Care/Preschool" facilities (about 100-150 a year) are dropped and logged: they are not schools.
@@ -2244,7 +2248,7 @@ def parse_colorado(table, year_start, log=None):
 # `Indiana/` has 2023-24, 2024-25 and 2025-26). One sheet per file, all grades (K, 1, 6, 7, 12), one row
 # per school and grade; only Grade == "K" is kept.
 #
-# Assumptions (the lead should know them)
+# Assumptions
 #     * Enrollment is "Reported in SNM (CHIRP)" (the kindergarten students the school reported to the
 #       state registry): the denominator of the MMR rate (|MMR / reported - MMR rate| < 1e-9 where both are
 #       known). "DOE Enrollment" is a different count (the Department of Education's) and is not used.
@@ -2411,9 +2415,9 @@ def parse_indiana(frame, year_start, log=None, keep_censored_count_rates=True):
 # One row per school: County, School Name, School Type (Public / Charter / Private), Total Enrollment, and a
 # count and a % for Up to Date, Provisionally Enrolled, Not Up to Date, Medical Exemption, Religious Exemption.
 #
-# Assumptions (the lead should know them)
+# Assumptions
 #     * The file never says "kindergarten". Total Enrollment is taken as the kindergarten enrollment: the
-#       NC kindergarten immunization assessment is the source and the sums are one cohort (see read_nc.py).
+#       NC kindergarten immunization assessment is the source and the sums are one cohort.
 #     * There is no MMR column. The rate is "Up to Date (%)", the share of the school's students who are up
 #       to date on ALL required vaccines (count / enrollment, checked): rate_source is "overall" in every year.
 #     * The .xlsx holds the full-precision fractions ("Up to Date (%)" = 0.9677...), merged County cells (the
@@ -2435,7 +2439,7 @@ def parse_north_carolina(frame, year_start, log=None):
     """One NC sheet or csv (headerless frame; cells as text or numbers) -> (frame, info)."""
     at = header_row(frame, "County")
     table = with_header(frame, at)
-    names = {c: _nc_cell(c).lower() for c in table.columns}
+    names = {c: _nc_cell(c).lower() for c in table.columns}  # type: ignore
     by_name = {v: k for k, v in names.items()}
     need = ["county", "school name", "total enrollment", "up to date (%)"]
     missing = [n for n in need if n not in by_name]
@@ -2462,7 +2466,7 @@ def parse_north_carolina(frame, year_start, log=None):
         for v in (parse_number(pct[i]) for i in keep)
     ]
     # a text with "%" is already a percentage, a bare number is a fraction or a percentage by its median
-    percent_text = [pct[i] is not None and "%" in pct[i] for i in keep]
+    percent_text = [p is not None and "%" in p for p in (pct[i] for i in keep)]
     factor = 1.0 if all(percent_text) and keep else scale_factor(given)
     rate = [None if g is None else g * factor for g in given]
     enrollment = [parse_number(enroll[i]) for i in keep]
@@ -2517,7 +2521,8 @@ def parse_north_carolina(frame, year_start, log=None):
 # --- Massachusetts ------------------------------------------------------------
 # Massachusetts kindergarten immunization survey by school (Massachusetts Department of
 # Public Health, Immunization Division), one Excel file per school year. Pure parsing of an
-# already-read, headerless sheet (see read_ma.py for the files).
+# already-read, headerless sheet (see analysis/read_school_state_files.py for
+# the files).
 #
 # parse_ma(frame, year_start, log=None) -> (frame, info)
 # frame: school_name, county_label, city, enrollment, rate, rate_source, year_start, unit.
@@ -2671,7 +2676,8 @@ def parse_massachusetts(frame, year_start, log=None):
 # --- Minnesota ------------------------------------------------------------
 # Minnesota Department of Health, "Percent of Kindergarteners Vaccinated by School": the
 # "K_School" sheet of one Excel workbook per school year. Pure parsing of an already-read,
-# headerless sheet (see read_mn.py for the files).
+# headerless sheet (see analysis/read_school_state_files.py for the
+# files).
 #
 # parse_mn(frame, year_start, log=None) -> (frame, info)
 # frame: school_name, county_label, enrollment, rate, band, rate_source, year_start, unit
@@ -2866,7 +2872,7 @@ def parse_minnesota(frame, year_start, log=None):
 # --- Pennsylvania ------------------------------------------------------------
 # Pennsylvania Department of Health, "school immunization rates" (school year 2025-26): one CSV
 # of all schools and three grades. Pure parsing of the already-read, headerless file (all
-# cells text; see read_pa.py).
+# cells text; see analysis/read_school_state_files.py).
 #
 # parse_pa(frame, year_start, log=None) -> (frame, info)
 # frame: school_name, county_label, enrollment, rate, rate_source, year_start, unit
@@ -3033,7 +3039,8 @@ def parse_pennsylvania(frame, year_start, log=None):
 # --- Texas ------------------------------------------------------------
 # Texas Department of State Health Services, "School Vaccination Coverage Levels - Kindergarten":
 # sheet "Coverage by District" of one Excel workbook per school year. Pure parsing of an
-# already-read, headerless sheet (see read_tx.py for the files).
+# already-read, headerless sheet (see analysis/read_school_state_files.py for
+# the files).
 #
 # parse_tx(frame, year_start, log=None) -> (frame, info)
 # frame: school_name, county_label, city, enrollment, rate, rate_source, year_start, unit.
@@ -3264,7 +3271,7 @@ def read_sheet(source, sheet=None):
         if isinstance(source, (bytes, bytearray))
         else source
     )
-    kwargs = {"read_options": {"header_row": None}}
+    kwargs: dict[str, Any] = {"read_options": {"header_row": None}}
     return (
         pl.read_excel(source, sheet_name=sheet, **kwargs)
         if sheet

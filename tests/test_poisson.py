@@ -303,7 +303,7 @@ def test_predicted_negative_binomial_cases_never_exceed_the_population():
     assert capped == [min(r, 5.0) for r in raw]
 
 
-def test_the_poisson_predictions_are_drawn_as_before_and_not_capped():
+def test_the_poisson_predictions_are_sampled_and_not_capped():
     traced = one_county_trace("poisson", None)
     assert "cases_uncapped" not in traced
     assert traced["cases"]["type"] == "sample"
@@ -446,7 +446,7 @@ CASES = jnp.array([3, 40, 1, 12])
 OBSERVED = jnp.array([1.0, 1.0, 1.0, 1.0])
 
 
-def test_no_censored_row_gives_the_same_density_as_before(x64):
+def test_no_censored_row_gives_the_exact_negative_binomial_density(x64):
     model = censoring_model()
     plain = trace_fit(model, is_observed=OBSERVED, cases=CASES)
     none_censored = trace_fit(

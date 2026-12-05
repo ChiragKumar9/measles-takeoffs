@@ -256,7 +256,7 @@ SHAPEFILE = os.path.join(
 )
 
 
-def test_the_counts_of_the_corrected_and_new_regions():
+def test_the_counts_of_the_counties_of_the_listed_regions():
     regions = higher_level_regions()
     for name, counties in EXPECTED_COUNTIES.items():
         assert len(regions[name]) == len(counties), name
@@ -266,7 +266,7 @@ def test_the_counts_of_the_corrected_and_new_regions():
 @pytest.mark.skipif(
     not os.path.exists(SHAPEFILE), reason="the county shapefile is not here"
 )
-def test_the_counties_of_the_corrected_and_new_regions_are_the_named_ones():
+def test_the_counties_of_the_listed_regions_are_the_named_ones():
     import geopandas as gpd
 
     shapes = gpd.read_file(SHAPEFILE)
@@ -287,7 +287,7 @@ SCHEMA = {
 
 
 def test_a_place_with_one_row_is_that_row_for_every_county():
-    # the shape the old code gave: the row repeated, with each fips in turn
+    # the row repeated for each county, with each fips in turn
     # (pl.concat([row] * n).with_columns(fips=pl.Series(fips)))
     row = pl.DataFrame(
         {

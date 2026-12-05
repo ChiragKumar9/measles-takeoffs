@@ -22,7 +22,7 @@ import numpy as np
 from outbreak_size.data_year import county_data_year_of_outbreak
 from outbreak_size.utils import _cache_key
 
-# the user's assumption: a child that was not vaccinated needs the full series
+# assumption: a child that was not vaccinated needs the full series
 # of two doses of the MMR vaccine
 DOSES_PER_CHILD = 2
 # the ages of the ACS group of 5-9 (the cohort of kindergarten is one of them)

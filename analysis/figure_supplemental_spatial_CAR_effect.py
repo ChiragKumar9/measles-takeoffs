@@ -23,6 +23,7 @@ from outbreak_size.coverage_effect import (
     model_scale_column,
     percent_change_per_pp,
 )
+from outbreak_size.figure_layout import align_panel_letters, inch_grid
 from outbreak_size.msr import spearman_msr_blocked
 from outbreak_size.state_outbreaks import weighted_mean_population
 from outbreak_size.waic import log_likelihood
@@ -47,8 +48,13 @@ MMR_EFFECTIVENESS = params.get("mmr_effectiveness")
 rng = np.random.default_rng(params["seed"])
 
 
+# layout in inches: the height of each row of panels, the gap under each row
+ROW_INCHES = [4.4, 5.4, 4.6]
+GAP_INCHES = [1.2, 2.0]
+
+
 def setup_plot(nrows, ncols):
-    fig, ax = plt.subplots(nrows, ncols, figsize=(20, 22.5))
+    fig, ax = inch_grid(20, ROW_INCHES, GAP_INCHES, ncols, wspace=0.22)
     if nrows * ncols == 1:
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
@@ -292,10 +298,7 @@ def map_fips_code_data(
 
         cbar = fig.colorbar(
             sm,
-            ax=ax,
-            shrink=0.7,  # Size of colorbar relative to axes
-            aspect=20,  # Ratio of long to short dimensions
-            pad=0.0,  # Distance between axes and colorbar
+            cax=ax.inset_axes([0.15, -0.08, 0.7, 0.04]),  # under the map
             extend="neither",  # Add arrow at top ('neither', 'both', 'min', 'max')
             orientation="horizontal",  # 'vertical' or 'horizontal'
         )
@@ -380,6 +383,7 @@ def map_fips_code_data(
         )
 
     # Remove axis
+    ax.set_anchor("N")
     ax.set_axis_off()
 
     return fig, ax
@@ -423,8 +427,8 @@ def extract_vaccine_effect(samples, df):
         + iv_global[:, 0][:, None]
     )
 
-    # Z-score the coverage values on the scale of the fit (like you do before
-    # model fitting)
+    # Z-score the coverage values on the scale of the fit (the
+    # standardization applied before model fitting)
     vaccine_coverage = model_scale_column(
         df, "estimated_mmr_cov", COVARIATE_SCALE, MMR_EFFECTIVENESS
     )
@@ -708,7 +712,7 @@ def plot_vaccine_vs_spatial(samples, df, adjacency, fig, ax):
     # Create state indices (0-indexed)
     state_indices = np.arange(len(unique_states))
 
-    # Print Pearson correlations (keeping original)
+    # Print Pearson correlations
     print("\n=== Pearson correlations ===")
     print(
         "Has neighbor:",
@@ -881,11 +885,11 @@ def plot_car_variance_across_years(
     Only CAR counties (those with at least one neighbor) are used.
     CAR effects are scaled by spatial_sigma before calculating variance.
 
-    NOTE: In the new model structure:
+    Model structure:
     - raw_spatial_effect shape: (n_samples, n_year_buckets, n_car_counties)
     - spatial_sigma shape: (n_samples, n_year_buckets)
 
-    Both the CAR effects AND the spatial_sigma now vary by year bucket.
+    Both the CAR effects and spatial_sigma vary by year bucket.
 
     Parameters
     ----------
@@ -908,8 +912,9 @@ def plot_car_variance_across_years(
         waic_dict contains WAIC, lppd, p_waic, and n_obs
     """
     # Extract raw_spatial_effect from samples
-    # NEW MODEL: This is now stored as separate samples per year
-    # We need to reconstruct it into a (n_samples, n_year_buckets, n_car_counties) array
+    # The year-bucketed fit stores this as separate samples per year, so it
+    # is reconstructed into an (n_samples, n_year_buckets, n_car_counties)
+    # array
 
     # First, determine how many year buckets we have
     n_buckets = len(set(two_year_bucket_map.values()))
@@ -919,7 +924,8 @@ def plot_car_variance_across_years(
     n_samples = spatial_sigma.shape[0]
 
     # Reconstruct raw_spatial_effect from year-specific samples
-    # In your new model, these are stored as year_0/raw_spatial_effect, year_1/raw_spatial_effect, etc.
+    # The year-bucketed CAR fit stores these as year_0/raw_spatial_effect,
+    # year_1/raw_spatial_effect, etc.
     raw_spatial_effects_list = []
     for year_idx in range(n_buckets):
         year_key = f"year_{year_idx}/raw_spatial_effect"
@@ -1184,13 +1190,13 @@ def plot_car_variance_across_years(
     print("COMPARISON 4: Temporal SD vs spatial_sigma")
     print(f"{'=' * 70}")
 
-    # spatial_sigma now has shape (n_samples, n_year_buckets)
+    # spatial_sigma has shape (n_samples, n_year_buckets)
     # ===== COMPARISON 4: Compare to spatial_sigma =====
     print(f"\n{'=' * 70}")
     print("COMPARISON 4: Temporal SD vs spatial_sigma")
     print(f"{'=' * 70}")
 
-    # spatial_sigma now has shape (n_samples, n_year_buckets)
+    # spatial_sigma has shape (n_samples, n_year_buckets)
     # Calculate average across year buckets for each sample
     avg_spatial_sigma = spatial_sigma.mean(axis=1)
 
@@ -1584,7 +1590,6 @@ if __name__ == "__main__":
     )
 
     # load the year-specific CAR sensitivity analysis samples
-    # In your main plotting code:
 
     # Load year-specific CAR model (with buckets)
     year_specific_samples = load_samples(
@@ -1656,8 +1661,8 @@ if __name__ == "__main__":
         ax[2, 1],  # type: ignore
     )
 
-    # For standard model, you'd need a simplified version that doesn't expect buckets
-    # Or calculate WAIC separately:
+    # WAIC of the standard (no year buckets) model, computed directly below
+    # because the bucketed-model function expects year buckets
     print(f"\n{'=' * 70}")
     print("MODEL COMPARISON")
     print(f"{'=' * 70}")
@@ -1715,7 +1720,7 @@ if __name__ == "__main__":
             else:
                 print("\nWARNING: Cannot compare due to infinite WAIC values")
 
-    fig.tight_layout()
+    align_panel_letters(fig)
 
     # save
     fig.savefig(

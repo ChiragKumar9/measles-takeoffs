@@ -1,18 +1,18 @@
 """
 Chooses the headline models: the statistical model that scripts 06
 (--headline-2026) and 07 fit and the figures show, and the mechanistic model
-that is scored beside it. The choice is made by the user, from the tables of
-table_model_performance_validation.py, and written to
-outputs/headline_models.json with its reason, its date and a fingerprint of
-S1 and S2, which every script that needs the models reads (no script chooses a
-model by itself).
+that is scored beside it. The choice is made by whoever runs the script, from
+the tables of table_model_performance_validation.py, and written to
+outputs/headline_models.json, which every script that needs the models reads (no
+script chooses a model by itself).
 
 It prints the number of places with cases in each year (the scores of a year
 with few places are not stable), the statistical models with the smallest
-event-weighted mean gap from the best of the pool over 2022-2025 (S2) and their scores (S1), and
-the mechanistic models, then asks for the two models and one line on why. Only
-a single-chain mechanistic model can be the headline (the models with the
-outbreaks of several chains are sensitivity analyses).
+mean gap from the best of the pool in the average precision for 10+ cases over 2022-2025
+(S2; every year weighted equally) and their scores (S1), and
+the single-chain mechanistic models, then asks for the two models (the model
+with the outbreaks of several chains, outbreak_size.multichain, is a
+sensitivity analysis of S1 and cannot be the headline).
 
     uv run analysis/06b_choose_headline_models.py
 
@@ -20,11 +20,10 @@ The models can also be given, for a run without questions (the name of a model
 as in S1 and S2):
 
     uv run analysis/06b_choose_headline_models.py --statistical "..." \\
-        --mechanistic "..." --rationale "..."
+        --mechanistic "..."
 """
 
 import argparse
-import datetime
 import os
 
 import polars as pl
@@ -67,7 +66,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mechanistic", help="the name of the mechanistic model"
     )
-    parser.add_argument("--rationale", help="one line on why they were chosen")
     args = parser.parse_args()
 
     for table_file in (S1_FILE, S2_FILE, COUNTS_FILE):
@@ -80,7 +78,8 @@ if __name__ == "__main__":
     s2 = pl.read_csv(S2_FILE)
     counts = pl.read_csv(COUNTS_FILE)
 
-    # a choice made before is replaced only if the user says so: show it first
+    # an existing choice is replaced only after the person running the script
+    # confirms: show it first
     existing = os.path.exists(HEADLINE_FILE)
     before = None
     if existing:
@@ -91,21 +90,19 @@ if __name__ == "__main__":
             print(f"{HEADLINE_FILE} cannot be read ({error!r}).\n")
         else:
             print(
-                f"The headline models now chosen (on {before.chosen_on}):\n"
+                "The headline models now chosen:\n"
                 f"  statistical: {before.statistical.name}\n"
                 f"  mechanistic: {before.mechanistic}\n"
-                f"  why: {before.rationale}\n"
             )
 
     print("Places with cases, by year (the cases including imports):")
     print("\n".join(format_outcome_counts(outcome_counts(counts))))
     statistical = candidate_table(s1, s2, "Statistical")
     print(
-        f"\nStatistical models, the smallest event-weighted mean gap from "
-        f"the best of the pool over {SUMMARY_LABEL} first (the first "
-        f"{LISTED} of {statistical.height}; the gap is in AUROC points for "
-        f"{SELECTION_LEVEL}+ cases, each year weighted by its places with "
-        f"{SELECTION_LEVEL}+ cases):"
+        f"\nStatistical models, the smallest mean gap from the best of the "
+        f"pool over {SUMMARY_LABEL} first (the first {LISTED} of "
+        f"{statistical.height}; the gap is in average precision points for "
+        f"{SELECTION_LEVEL}+ cases, every year weighted equally):"
     )
     listed_statistical = statistical["Model"].to_list()[:LISTED]
     print(
@@ -114,8 +111,8 @@ if __name__ == "__main__":
         )
     )
     mechanistic = candidate_table(s1, s2, "Mechanistic")
-    # the single-chain models, in the order of the table: the ones to choose
-    # from (the others are sensitivity analyses)
+    # the mechanistic models, in the order of the table, that can be the
+    # headline (the single-chain model of each window)
     selectable = [
         model
         for model in mechanistic["Model"].to_list()
@@ -123,7 +120,7 @@ if __name__ == "__main__":
     ]
     print(
         "\nMechanistic models (the numbered ones can be the headline; the "
-        "multi-chain models are sensitivity analyses):"
+        "model with several chains is a sensitivity analysis):"
     )
     print("\n".join(format_candidates(mechanistic, selectable)))
     recommended = select_best_statistical_model(s2, s1)[0].name
@@ -153,22 +150,9 @@ if __name__ == "__main__":
             "Number (of the table) or name:", selectable, show_list=False
         )
     check_names(chosen_statistical, chosen_mechanistic)
-    if args.rationale is not None:
-        rationale = args.rationale
-    else:
-        try:
-            rationale = input(
-                "\nOne line on why (saved with the choice): "
-            ).strip()
-        except EOFError:
-            raise SystemExit("no reason given: run the script in a terminal")
-    if not rationale:
-        raise SystemExit("a reason is needed (--rationale, or type one)")
-
     print(
         f"\nHeadline statistical model: {chosen_statistical}\n"
-        f"Headline mechanistic model: {chosen_mechanistic}\n"
-        f"Why: {rationale}"
+        f"Headline mechanistic model: {chosen_mechanistic}"
     )
     if asked:
         try:
@@ -182,19 +166,12 @@ if __name__ == "__main__":
         # given on the command line: no question is asked, so say what goes
         print(
             "Replacing the earlier choice"
-            + (
-                f" of {before.chosen_on} ({before.rationale})"
-                if before is not None
-                else " (it could not be read)"
-            )
+            + ("" if before is not None else " (it could not be read)")
         )
     os.makedirs(output_dir, exist_ok=True)
     write_headline_models(
         HEADLINE_FILE,
         chosen_statistical,
         chosen_mechanistic,
-        rationale,
-        {"S1": S1_FILE, "S2": S2_FILE},
-        datetime.date.today().isoformat(),
     )
     print(f"Wrote {HEADLINE_FILE}")

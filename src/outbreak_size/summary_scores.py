@@ -4,7 +4,7 @@ years, with an interval: for each model and condition, the mean over the years o
 the window of each yearly score (county_scores.score_places), and the 95% interval
 of that mean from a bootstrap of the places within each year.
 
-Which years count. A score of "at least `level` cases" (the AUROC, AUPRC,
+Which years count. A score of "at least `level` cases" (the AUROC, average precision,
 sensitivity, specificity, PPV and NPV, and the forecast metrics and Spearman rho of
 the places with at least `level` cases) needs a place with that many cases: the
 year of a condition that has none is left out of the mean, for every metric of
@@ -53,7 +53,7 @@ from outbreak_size.place_scores import level_score_column, score_column
 PLAIN = -1
 OUTCOME_METRICS = (
     "AUROC",
-    "AUPRC",
+    "Average precision",
     "Sensitivity",
     "Specificity",
     "PPV",
@@ -68,6 +68,12 @@ def resample_kind(level):
     that many cases or more against the others), or PLAIN for a score without a
     level or at 0+, which every place has."""
     return PLAIN if level is None or level == 0 else level
+
+
+def only_kind(kind):
+    """The `wanted` function of score_places for one kind of resample: it
+    computes the scores of that kind only."""
+    return lambda level: resample_kind(level) == kind
 
 
 def column_level(column):
@@ -123,7 +129,7 @@ class YearPlaces:
             else {k: rep(v) for k, v in self.distribution.items()},
         )
 
-    def row(self, model, year, condition):
+    def row(self, model, year, condition, wanted=None):
         return score_places(
             model,
             year,
@@ -133,6 +139,7 @@ class YearPlaces:
             self.windows,
             self.forecast,
             self.distribution,
+            wanted,
         )
 
 
@@ -220,13 +227,16 @@ def summarize(
             of_kind = [i for i, k in enumerate(kind_of) if k == kind]
             # PLAIN is -1: the entries of the seed are not negative
             rng = np.random.default_rng([seed, condition_index, y, kind + 1])
+            # only the scores of this kind are computed (the others of the row
+            # would be thrown away)
+            wanted = only_kind(kind)
             for b in range(replicates):
                 resample = years[y].take(
                     stratified_multiplicity(
                         years[y].truth, years[y].cluster, rng, kind
                     )
                 )
-                row = resample.row(model, y, condition)
+                row = resample.row(model, y, condition, wanted)
                 reps[b, j, of_kind] = [row[columns[i]] for i in of_kind]
 
     def mean_over(values, in_window):
@@ -355,10 +365,22 @@ def year_places(places, groups, model, condition, year):
 
 def summarize_task(task):
     """One model and condition (the unit of work of a process of the pool). task:
-    (model, condition, condition_index, years, windows, replicates, seed)."""
-    model, condition, condition_index, years, windows, replicates, seed = task
+    (model, condition, condition_index, years, windows, replicates, seed), and
+    optionally the `levels` of summarize (an empty tuple: the scores of the
+    year(s) with no interval, and no bootstrap)."""
+    model, condition, condition_index, years, windows, replicates, seed = task[
+        :7
+    ]
+    levels = task[7] if len(task) > 7 else None
     return (model, condition), summarize(
-        model, condition, years, windows, replicates, seed, condition_index
+        model,
+        condition,
+        years,
+        windows,
+        replicates,
+        seed,
+        condition_index,
+        levels,
     )
 
 
@@ -416,7 +438,9 @@ def check_means(table, yearly, windows, tolerance=2e-3):
     return checked, worst
 
 
-def single_year_summary(year, place_table, value_table, replicates, seed):
+def single_year_summary(
+    year, place_table, value_table, replicates, seed, bootstrap_models=None
+):
     """
     The table of the scores of every model and condition in one year with the
     interval of the bootstrap of its places: the rows of S1 for a window of
@@ -428,7 +452,9 @@ def single_year_summary(year, place_table, value_table, replicates, seed):
     its year). Every model with a column in place_table is summarized, under
     both conditions, with the draws of the bootstrap that S1 would use for
     that year (the same seed and condition). Returns summary_table's table,
-    with the year as the label of "Evaluation year".
+    with the year as the label of "Evaluation year". `bootstrap_models`, if
+    given, are the only models with an interval (the others have their scores
+    and no interval, NaN, and no bootstrap is run for them).
     """
     groups = value_groups(value_table)
     prefix = score_column(CONDITIONS[0], "")
@@ -450,5 +476,8 @@ def single_year_summary(year, place_table, value_table, replicates, seed):
                 replicates,
                 seed,
                 index,
+                None
+                if bootstrap_models is None or model in bootstrap_models
+                else (),
             )
     return summary_table(summaries)

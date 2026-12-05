@@ -297,7 +297,7 @@ class PartialPooledPoisson:
                         :, self.has_a_neighbor
                     ].set(spatial_effect)
                 else:
-                    # Non-time-varying case (original code)
+                    # Spatial correlation and sigma shared by all years
                     correlation = numpyro.sample(
                         "spatial_correlation", self.spatial_correlation
                     )
@@ -346,7 +346,8 @@ class PartialPooledPoisson:
             outbreak_size = dist.Poisson(mu)
 
         if cases is not None:
-            # (named for the Poisson it was first written for)
+            # (log probability of the cases under the chosen likelihood,
+            # Poisson or negative binomial)
             poisson_log_prob = outbreak_size.log_prob(cases)
             if censored is not None:
                 if self.likelihood != "negative_binomial":

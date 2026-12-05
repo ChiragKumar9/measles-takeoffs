@@ -67,7 +67,7 @@ def files(prefix, suffix=(".xlsx", ".xls", ".csv", ".pdf")):
 
 def year_of(name):
     """The first year of the school year in a file name ("2023-24", "2023_2024")."""
-    return int(re.search(r"(20\d\d)[-_ ]*(\d{2,4})", name).group(1))
+    return int(re.search(r"(20\d\d)[-_ ]*(\d{2,4})", name).group(1))  # type: ignore
 
 
 # Maryland
@@ -112,7 +112,7 @@ for name in files("California/"):
 
 # South Carolina (45-day report PDFs)
 for name in files("South Carolina/"):
-    y = int(re.search(r"_(\d\d)-(\d\d)_", name).group(1)) + 2000
+    y = int(re.search(r"_(\d\d)-(\d\d)_", name).group(1)) + 2000  # type: ignore
     text = subprocess.run(
         ["pdftotext", "-layout", "-", "-"],
         input=ZIP.read(name),
@@ -147,7 +147,7 @@ for name in files("Iowa/", (".pdf",)):
 # the word coordinates of `pdftotext -bbox`); each parser checks that the
 # students of the parsed rows add up to the printed statewide total
 for name in files("Maine/", (".xlsx", ".pdf")):
-    y = int(re.search(r"(20\d\d)", name).group(1))
+    y = int(re.search(r"(20\d\d)", name).group(1))  # type: ignore
     if name.lower().endswith(".xlsx"):
         df, _ = ssf.parse_me_excel(
             ssf.read_sheet(ZIP.read(name), "Sheet1"), y, log
@@ -181,7 +181,7 @@ for name in files("Wisconsin/", (".xlsx",)):
 
 # Indiana: one Excel file a year (school years 2023-24 on)
 for name in files("Indiana/", (".xlsx",)):
-    y = int(re.search(r"school-year-(20\d\d)-(20\d\d)", name).group(1))
+    y = int(re.search(r"school-year-(20\d\d)-(20\d\d)", name).group(1))  # type: ignore
     sheet = pl.read_excel(
         io.BytesIO(ZIP.read(name)),
         read_options={"header_row": None},

@@ -21,7 +21,7 @@ def process_outbreaks_df(outbreaks_df: pl.DataFrame) -> pl.DataFrame:
         .otherwise(pl.col("fips"))
     )
 
-    # last column seems to be urls of sources, drop it
+    # the last column holds the source URLs; drop it
     outbreaks_df = outbreaks_df.select(
         ["year", "state", "county", "cases", "indigenous", "imported", "fips"]
     )
@@ -55,7 +55,8 @@ def process_outbreaks_df(outbreaks_df: pl.DataFrame) -> pl.DataFrame:
         .otherwise(pl.col("county"))
     )
 
-    # for now, we don't want total importations by state, so drop rows with null county
+    # rows with a null county are state totals; the analysis is by county, so
+    # they are dropped
     outbreaks_df = outbreaks_df.filter(pl.col("county").is_not_null())
     # also remove counties with bogus county names
     outbreaks_df = outbreaks_df.filter(
@@ -78,8 +79,8 @@ def process_outbreaks_df(outbreaks_df: pl.DataFrame) -> pl.DataFrame:
             .str.replace_all("LeSueur", "Le Sueur")
             .str.replace_all("St Louis City", "St. Louis City")
             .str.replace_all("St Charles", "St. Charles")
-            # Knowing that the 2019 outbreak in New York City was in Brooklyn, for now
-            # we assume that NYC cases are Kings County outbreaks
+            # the 2019 outbreak in New York City was in Brooklyn, so NYC cases
+            # are assigned to Kings County
             .str.replace_all("New York City", "Kings")
             .str.replace_all("Salt lake", "Salt Lake")
             .str.replace_all("Albermarle", "Albemarle")

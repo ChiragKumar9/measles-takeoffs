@@ -70,7 +70,7 @@ def censored_rows(
     return (status.is_not_null() & (status != QUIET)).alias("censored")
 
 
-def log_nb_survival(k, mu, r):
+def log_nb_survival(k, mu, r) -> jax.Array:
     """
     log(P(Y >= k) + EPS) for Y negative binomial with mean mu and
     concentration r (variance mu + mu^2 / r), k a count (k = 0 gives 0, the
@@ -97,4 +97,4 @@ def log_nb_survival(k, mu, r):
         log_survival(mu0, r0 * (1 + STEP)) - log_survival(mu0, r0 * (1 - STEP))
     ) / (2 * STEP * r0)
     value = log_survival(mu, r0) + (r - r0) * jax.lax.stop_gradient(d_r)
-    return jnp.where(k > 0, value, 0.0)
+    return jnp.where(k > 0, value, 0.0)  # type: ignore

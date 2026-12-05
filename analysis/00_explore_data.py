@@ -57,10 +57,9 @@ parser.add_argument(
 )
 args = parser.parse_args()
 five_year = args.five_year
-# One run writes every case-side file twice: with the cases of 2026
-# (name_with_2026.csv) and, as the files always were, with the years up to
-# LAST_YEAR_WITHOUT_2026 (name.csv). The two come from the same frame, so the
-# Census is asked once.
+# One run writes every case-side file twice: name_with_2026.csv (all years)
+# and name.csv (the years up to LAST_YEAR_WITHOUT_2026). Both come from the
+# same frame, so the Census is queried once.
 LAST_YEAR_WITHOUT_2026 = 2025
 
 
@@ -120,7 +119,7 @@ def read_outbreaks(data_dir=data_dir) -> pl.DataFrame:
     # top of the county rows (no case is counted twice). No source defines the
     # three labels (by case counts they match Iowa HHS districts D5, D7 and
     # D1, an unverified inference), so they stay places of their own.
-    # # drop Central, Eastern, and Western Iowa bc no clue where these are
+    # (not applied: dropping the Iowa Central, Eastern and Western rows)
     # # county is "Central" and state is "Iowa"
     # df_2025 = df_2025.filter(
     #     ~(
@@ -287,10 +286,10 @@ def read_vaccinations(data_dir=data_dir) -> pl.DataFrame:
         df, "New York", new_york_vacc
     )
 
-    # fill in oklahoma data (mainly adds 2024 coverage, which was previously
-    # missing). We only fill in nulls, since where the new file overlaps with
-    # existing data (2019-2023 MMR coverage) the values already match, and we
-    # don't want to overwrite existing exemption values with the new file's.
+    # fill in oklahoma data (mainly adds 2024 coverage, which the spreadsheet
+    # lacks). We only fill in nulls, since where the Oklahoma file overlaps
+    # with existing data (2019-2023 MMR coverage) the values already match, and
+    # we don't want to overwrite existing exemption values with its values.
     # at this point df's columns are lowercase ("mmr_cov"), but the reader
     # returns "MMR_cov" (to match Montana's convention) and an
     # "estimated_mmr_cov" column that df doesn't have yet (it's computed
@@ -910,8 +909,8 @@ if __name__ == "__main__":
         )
     )
     # (Georgia's "Fulton, Gwinett" and "Forsyth, Fulton, Paulding" are places
-    # of outbreak_size.regions now, which the imputation leaves alone, so
-    # they are no longer removed here)
+    # of outbreak_size.regions, which the imputation leaves alone, so they
+    # are not removed here)
     # remove blue ridge
     merged_df = merged_df.filter(
         ~((pl.col("county") == "Blue Ridge") & (pl.col("state") == "Virginia"))

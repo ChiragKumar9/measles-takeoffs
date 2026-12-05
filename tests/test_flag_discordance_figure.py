@@ -39,17 +39,17 @@ def figure():
 
 
 def grouped_places():
-    """Two years with 10+ places: in 2022 the statistical model puts the
-    place with all the cases first, the others rank it last; in 2024 the
-    places are in a different order for each ranking."""
+    """Three years of places with a case: the places are in a different order
+    for each ranking and year (the last year is 2026, the solid curves)."""
     rng = np.random.default_rng(0)
     rows = []
-    for year, n in ((2022, 5), (2024, 8)):
+    for year, n in ((2022, 5), (2024, 8), (2026, 12)):
+        cases = rng.integers(10, 100, n)
         rows.append(
             pl.DataFrame(
                 {
                     "year": [year] * n,
-                    "cases_outbreak": rng.integers(10, 100, n),
+                    "cases_outbreak": cases,
                     **{
                         f"{score} percentile": 100 * rng.permutation(n) / n
                         + 100 / n
@@ -65,23 +65,7 @@ def grouped_places():
     return pl.concat(rows)
 
 
-def test_labels_are_spread_down_from_the_highest_and_never_closer_than_the_gap(
-    figure,
-):
-    heights = figure.spread_labels([34.0, 33.0, 5.0])
-    assert heights == pytest.approx([34.0, 34.0 - figure.LABEL_GAP, 5.0])
-    # already apart: unchanged, whatever the order
-    assert figure.spread_labels([5.0, 34.0, 20.0]) == pytest.approx(
-        [5.0, 34.0, 20.0]
-    )
-    # three together: each a gap below the one above
-    spread = figure.spread_labels([30.0, 30.0, 30.0])
-    assert sorted(spread, reverse=True) == pytest.approx(
-        [30.0, 30.0 - figure.LABEL_GAP, 30.0 - 2 * figure.LABEL_GAP]
-    )
-
-
-def test_panel_b_draws_the_two_models_and_the_two_baselines_with_their_values(
+def test_the_concentration_panel_draws_the_two_models_and_the_two_baselines(
     figure,
 ):
     fig, ax = plt.subplots()
@@ -93,16 +77,19 @@ def test_panel_b_draws_the_two_models_and_the_two_baselines_with_their_values(
     assert [line.get_label() for line in lines] == names
     # the models' lines are thicker than the baselines'
     assert lines[0].get_linewidth() > lines[2].get_linewidth()
-    assert ax.get_legend() is not None
-    assert [t.get_text() for t in ax.get_legend().get_texts()] == names
-    # every ranking has its value at the flag share written beside the line
-    flag = int(np.argmin(np.abs(figure.SHARES - SHARE)))
-    written = sorted(
-        t.get_text() for t in ax.texts if t.get_text().endswith("%")
+    # the solid lines are the last year, the dashed ones the mean of the years
+    assert all(line.get_linestyle() == "-" for line in lines)
+    dashed = [line for line in ax.get_lines() if line.get_linestyle() == "--"]
+    assert len(dashed) == len(names)
+    # the legend of panel b says what the colours and the line styles are
+    assert ax.get_legend() is None
+    # the solid lines are drawn over the dashed ones
+    assert min(line.get_zorder() for line in lines) > max(
+        line.get_zorder() for line in dashed
     )
-    expected = sorted(f"{line.get_ydata()[flag]:.0f}%" for line in lines)
-    assert written == expected
-    # the curves are shares of the cases of the 10+ places: from 0 to 100
+    # no points and no values written on the curves
+    assert not ax.texts and not ax.collections
+    # the curves are shares of the outbreak cases of the places with a case
     for line in lines:
         y = np.asarray(line.get_ydata())
         assert y.min() >= 0 and y.max() <= 100 + 1e-9

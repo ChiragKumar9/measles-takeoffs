@@ -1,5 +1,6 @@
 import os
 import pickle
+from typing import Any
 
 from numpyro import enable_x64
 
@@ -541,8 +542,6 @@ def plot_increasing_spread_over_time(
     df,
     adjacency_matrix_pre,
     adjacency_matrix_post,
-    posterior_samples_pre,
-    posterior_samples_post,
     fig,
     ax,
     year_bins=None,
@@ -552,50 +551,68 @@ def plot_increasing_spread_over_time(
     connected_groups=False,
 ):
     """
-        Plot proportion of measles cases in counties with neighboring outbreaks over time as grouped bar chart.
+    Draws, as bars, the share (%) of the outbreak cases of the outbreak places
+    that are in multi-county outbreaks, by bin of years (panel c of the main
+    figure, and the supplemental figures of that panel).
 
-        Outbreak defined as >= 3 cases. For each county with an outbreak, checks if at least one
-        neighbor also has an outbreak, then sums cases in those counties.
-        Shows two bars for different significance requirements:
-        - Midnightblue: No significance requirement
-        - Grey: County or at least one outbreak neighbor has significant spatial effect at 5% level
+    A place (a county, or a region that is several counties) is an outbreak
+    place in a year when it has 3 or more outbreak cases (cases_outbreak, the
+    cases without the imported ones). It is in a multi-county outbreak when at
+    least one of its neighbors, in the neighbor matrix of its period (2011-2020
+    or 2021-2025), is also an outbreak place in that year. The share of a year
+    is the outbreak cases of the outbreak places that have an outbreak
+    neighbor over the outbreak cases of all the outbreak places. The cases of
+    the places with 1 or 2 cases are in neither: they are not outbreak places.
+    A year with no outbreak place is left out (a bin with none in any year is
+    drawn as 0).
 
-        Parameters:
-        -----------
-        df : polars.DataFrame
-            Analysis dataset with columns: year, fips, county, state, cases_outbreak
-        adjacency_matrix_pre : numpy.ndarray
-            Adjacency matrix for counties in 2011-2020 period
-        adjacency_matrix_post : numpy.ndarray
-            Adjacency matrix for counties in 2021-2025 period
-        posterior_samples_pre : dict
-            Posterior samples for 2011-2020 period containing raw_spatial_effect and spatial_sigma
-        posterior_samples_post : dict
-            Posterior samples for 2021-2025 period containing raw_spatial_effect and spatial_sigma
-        fig : matplotlib.figure.Figure
-            Figure object
-        ax : matplotlib.axes.Axes
-            Axis for plotting
-        year_bins : list of tuples, optional
-    Custom year bins as [(start1, end1), (start2, end2), ...].
-            Years are inclusive and will be labeled as "start-end".
-            If None, uses individual years.
-            Example: [(2011, 2015), (2016, 2020), (2021, 2025)]
-        aggregation_method : str, optional
-            Method for aggregating across years in a bin:
-            - "average": Average of yearly percentages (each year weighted equally)
-            - "sum": Sum counts across years then calculate percentage (years with more cases weighted more)
-        n_series, series_index : int, optional
-            To draw several calls of this function as bars side by side on
-            one axis: the number of calls, and which one (from 0) this is.
-        connected_groups : bool, optional
-            If True, the counties with any cases in a year are grouped by
-            bordering each other (directly or through other counties of the
-            group), and the cases of the outbreak counties (3 or more cases)
-            count as multi-county when their group has two outbreak counties
-            that border each other and at least half of its counties are
-            outbreak counties.
-            df must then hold the counties with 1 or 2 cases as well.
+    The bar and its error bars are the median and the 2.5th and 97.5th
+    percentiles of 10,000 draws, not the observed share. Each year's share is
+    drawn from a Beta(cases in multi-county outbreaks + 1, the other outbreak
+    cases + 1). The draw of a bin is the mean of its years' draws
+    ("average": every year counts equally) or one draw from the Beta of the
+    cases of its years added together ("sum": a year counts by its cases). The
+    interval treats every case as an independent draw; cases cluster in
+    outbreaks, so it is narrower than the uncertainty over outbreaks. The
+    draws come from the module's random number generator `rng`, so a value
+    changes by about 0.1 with the number of draws made before it. The values
+    of each bar are printed.
+
+    Parameters:
+    -----------
+    df : polars.DataFrame
+        One row per place and year, with year, fips (a county fips, or the name
+        of a region) and cases_outbreak
+    adjacency_matrix_pre : numpy.ndarray
+        Neighbor matrix of the places of df in 2011-2020 (in the order of
+        their first appearance)
+    adjacency_matrix_post : numpy.ndarray
+        Neighbor matrix of the places of df in 2021-2025
+    fig : matplotlib.figure.Figure
+        Figure object
+    ax : matplotlib.axes.Axes
+        Axis for plotting
+    year_bins : list of tuples, optional
+        Custom year bins as [(start1, end1), (start2, end2), ...].
+        Years are inclusive and will be labeled as "start-end".
+        If None, uses individual years.
+        Example: [(2011, 2015), (2016, 2020), (2021, 2025)]
+    aggregation_method : str, optional
+        Method for aggregating across years in a bin:
+        - "average": average of the yearly shares (each year weighted equally)
+        - "sum": add the cases of the years, then take the share (years with
+          more cases weigh more)
+    n_series, series_index : int, optional
+        To draw several calls of this function as bars side by side on
+        one axis: the number of calls, and which one (from 0) this is.
+    connected_groups : bool, optional
+        If True, the places with any cases in a year are grouped by
+        bordering each other (directly or through other places of the
+        group), and the cases of the outbreak places (3 or more cases)
+        count as multi-county when their group has two outbreak places
+        that border each other and at least half of its places are
+        outbreak places.
+        df must then hold the places with 1 or 2 cases as well.
     """
 
     def count_cases_with_neighbors(year_df, adjacency_matrix, all_fips):
@@ -1287,7 +1304,7 @@ HOMOGENEITY_HIERARCHY_MODEL = (
 
 def _homogeneity_model(**changes):
     """A model of HOMOGENEITY_MODELS: the base model with `changes`."""
-    spec = dict(
+    spec: dict[str, Any] = dict(
         min_cases=HOMOGENEITY_MIN_CASES,
         size="cases",  # or "log_cases", log(cases + 1)
         interaction=True,  # SD x size
@@ -1560,7 +1577,7 @@ def homogeneity_test(
     # a column that does not vary cannot be fitted (the SD is the first)
     columns = [column for column in columns if column.std() > 0]
     fips = rows["fips"].to_list()
-    test = logistic_msr_test(
+    test: dict[str, Any] = logistic_msr_test(
         np.column_stack(columns),
         rows["multi"].cast(pl.Float64).to_numpy(),
         np.arange(len(fips)),
@@ -1726,7 +1743,7 @@ def plot_sd_by_outbreak_type(samples, adjacency_data, ax):
     Panel d: the SD of the school MMR rates of the counties of single-county
     and multi-county outbreaks in 2025 (HOMOGENEITY_MIN_CASES or more outbreak
     cases; see plot_multi_county_homogeneity), for the counties of the model
-    HOMOGENEITY_PANEL_MODEL (for now the SD weighted by CCD kindergarten
+    HOMOGENEITY_PANEL_MODEL (the SD weighted by CCD kindergarten
     counts where a county has them, the unweighted SD of the other counties).
     The bracket is the permutation test of the SD term of that model.
     """
@@ -1941,7 +1958,7 @@ def plot_county_level_variation(
         f"\n{county_df.filter(pl.col('outbreak_category') == f'≥{cutoff}').group_by('year').len().sort('year')}"
     )
 
-    # ============= NEW: Identify multi-county outbreaks =============
+    # ============= Identify multi-county outbreaks =============
     # Create a mapping from FIPS to index in adjacency matrix
     fips_to_adj_idx = {fips: i for i, fips in enumerate(all_fips_post)}
 
@@ -2572,8 +2589,8 @@ if __name__ == "__main__":
     )
     # the statistical points and bars are the expected outbreak size (mu): the
     # median and 95% interval of its posterior (the draws of the count itself,
-    # "cases", add the negative binomial noise). The mechanistic bars are as
-    # they were: the 95% Poisson interval of the count around its mu
+    # "cases", add the negative binomial noise). The mechanistic bars are the
+    # 95% Poisson interval of the count around its mu
     plot_predictions(
         df_waic,
         predictive_samples["mu"],
@@ -2621,7 +2638,7 @@ if __name__ == "__main__":
             # instead to actually move the text
             r2_x_axes_frac=0.05,
             # same colors as the mechanistic (MMR coverage) and statistical
-            # bars in figure_r01_validation_comparison.py
+            # bars of panel a of figure_validation_and_risk_projections.py
             color_naive=MECHANISTIC_COLOR,
             color_statistical=STATISTICAL_COLOR,
         )
@@ -2691,7 +2708,6 @@ if __name__ == "__main__":
         .unique(maintain_order=True)
         .to_list(),
     )
-
     ax[0, 1].text(  # type: ignore
         -0.25,
         1.08,
@@ -2724,8 +2740,6 @@ if __name__ == "__main__":
         df_spread,
         adjacency_matrix_spread_pre,
         adjacency_matrix_spread,
-        posterior_samples_pre,
-        posterior_samples,
         fig,
         ax[1, 0],  # type: ignore
         year_bins=[(2011, 2015), (2016, 2020), (2021, 2024), (2025, 2025)],
@@ -2850,7 +2864,8 @@ if __name__ == "__main__":
     grey, blue = "#8b8c89", "#274c77"
     year_bins = [(2011, 2015), (2016, 2020), (2021, 2024), (2025, 2025)]
     # a: panel c as it is calculated (average of the yearly shares of the
-    # years of each bin), with the regions left out (as in panel c) and in
+    # years of each bin), with the regions left out (as in panel c: grey bars)
+    # and included (blue bars)
     for k, (df_k, matrix_pre, matrix_post) in enumerate(
         [
             (df_spread, adjacency_matrix_spread_pre, adjacency_matrix_spread),
@@ -2861,8 +2876,6 @@ if __name__ == "__main__":
             df_k,
             matrix_pre,
             matrix_post,
-            posterior_samples_pre,
-            posterior_samples,
             fig_options,
             ax_options[0, 0],  # type: ignore
             year_bins=year_bins,
@@ -2896,14 +2909,12 @@ if __name__ == "__main__":
         loc="upper left",
         edgecolor="black",
     )
-    # f: panel a's way of aggregating the years of a bin changed to pooling
-    # their cases (a year counts by its cases), with the regions included
+    # f: panel c's calculation with the years of a bin pooled (their cases
+    # are pooled, so a year counts by its cases), with the regions included
     plot_increasing_spread_over_time(
         df_spread_regions,
         adjacency_regions_pre,
         adjacency_regions_post,
-        posterior_samples_pre,
-        posterior_samples,
         fig_options,
         ax_options[1, 2],  # type: ignore
         year_bins=year_bins,
@@ -2914,7 +2925,7 @@ if __name__ == "__main__":
     ax_options[1, 2].set_ylim(0, 100)  # type: ignore
     ax_options[1, 2].set_yticks(range(0, 101, 20))  # type: ignore
     # d: the share of the outbreak cases (places of 3+ cases) that are in
-    # multi-county outbreaks, as panel a calculates it (the mean of the yearly
+    # multi-county outbreaks, as panel a (blue bars) calculates it (the mean of the yearly
     # shares of the years of a bin, each year counting equally; a year without
     # outbreak cases of the type is left out), regions included, for metro and
     # nonmetro places: by the Rural-Urban Continuum Codes of the county (1-3
@@ -2980,7 +2991,7 @@ if __name__ == "__main__":
         loc="upper left",
         edgecolor="black",
     )
-    # d: 2025 without whole clusters of outbreaks (regions included); the
+    # b: 2025 without whole clusters of outbreaks (regions included); the
     # clusters are left out of both the numerator and the denominator
     names = dict(
         zip(
@@ -3049,7 +3060,7 @@ if __name__ == "__main__":
     ax_options[0, 1].set_ylabel("2025 cases in multi-county outbreaks (%)")  # type: ignore
     ax_options[0, 1].set_ylim(0, 100)  # type: ignore
     ax_options[0, 1].set_yticks(range(0, 101, 20))  # type: ignore
-    # e: other definitions of a multi-county outbreak (regions included), by bin
+    # c: other definitions of a multi-county outbreak (regions included), by bin
     # (label, color, fewest cases of a county that is kept in the data, steps
     # between neighbors, whether the outbreak counties are counted by their connected group)
     definitions = [
@@ -3073,8 +3084,6 @@ if __name__ == "__main__":
             df_k,
             matrix_pre,
             matrix_post,
-            posterior_samples_pre,
-            posterior_samples,
             fig_options,
             ax_options[0, 2],  # type: ignore
             year_bins=year_bins,
@@ -3181,9 +3190,9 @@ if __name__ == "__main__":
         )
 
     # Supplemental figure: the share of cases in multi-county outbreaks (as
-    # panel a above calculates it, the regions left out as in panel c of the
-    # main figure) in the analysis dataset (a: the counties with vaccine data,
-    # the rows of df) and in all the data (b: every county with outbreak cases)
+    # panel c of the main figure calculates it, the regions left out) in the
+    # analysis dataset (left panel: the counties with vaccine data, the rows of
+    # df) and in all the data (right panel: every county with outbreak cases)
     fig_data, ax_data = setup_plot(1, 2, figsize=(22, 10))
     datasets = [
         (
@@ -3207,8 +3216,6 @@ if __name__ == "__main__":
             df_k,
             matrix_pre,
             matrix_post,
-            posterior_samples_pre,
-            posterior_samples,
             fig_data,
             ax_k,
             year_bins=year_bins,

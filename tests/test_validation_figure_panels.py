@@ -161,9 +161,9 @@ def test_three_boxed_legends_name_the_colour_the_shade_and_the_hatch(figure):
     legends = [*ax.artists, ax.get_legend()]
     assert len(legends) == 3
     assert [x.get_title().get_text() for x in legends] == [
-        "Model",
-        "Period",
-        "Cases",
+        "Model:",
+        "Years:",
+        "Cases:",
     ]
     # the titles are at the left of their boxes, and the boxes are drawn
     assert all(x.get_alignment() == "left" for x in legends)
@@ -199,17 +199,23 @@ def test_a_violin_needs_three_different_values(figure):
     plt.close(fig)
 
 
-def test_the_totals_panel_has_a_tick_at_each_power_of_ten_it_reaches(figure):
+def test_the_totals_panel_spans_the_ticks_just_outside_its_values(figure):
     fig, ax = plt.subplots()
     rng = np.random.default_rng(0)
-    figure.plot_2026_totals(
-        ax,
-        2664,
-        rng.lognormal(7, 0.5, 500),  # about 1,100 (95% from ~400 to ~3,000)
-        rng.lognormal(6.3, 0.1, 500),
-    )
-    ticks = [t.get_text() for t in ax.get_yticklabels()]
-    assert ticks[:1] == ["100"] and ticks[-1] == "10,000"
+    statistical = rng.lognormal(7, 0.5, 500)  # 95% from ~400 to ~3,000
+    mechanistic = rng.lognormal(6.3, 0.1, 500)
+    figure.plot_2026_totals(ax, 2664, statistical, mechanistic)
+    shown = [
+        np.percentile(v, q)
+        for v in (statistical, mechanistic)
+        for q in (2.5, 97.5)
+    ] + [2664]
+    # from the tick (1, 2, ... 9 x a power of ten) below everything shown to
+    # the one above it, and a label at each power of ten inside
+    bottom, top = ax.get_ylim()
+    assert (bottom, top) == figure.tight_log_limits(min(shown), max(shown))
+    assert bottom <= min(shown) and top >= max(shown)
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["1,000"]
     assert [t.get_text() for t in ax.get_xticklabels()] == [
         "Observed\n(December)",
         "Statistical",
@@ -219,13 +225,18 @@ def test_the_totals_panel_has_a_tick_at_each_power_of_ten_it_reaches(figure):
     plt.close(fig)
 
 
+RANKINGS = (
+    "Statistical",
+    "Mechanistic",
+    "Vaccine coverage only",
+    "Prior cases",
+)
+
+
 def risk_panel_inputs(places_without_cases=300):
     rng = np.random.default_rng(1)
     cases = np.array([0] * places_without_cases + [3] * 40 + [12] * 8 + [700])
-    percentiles = {
-        name: rng.uniform(0, 100, len(cases))
-        for name in ("Statistical", "Mechanistic", "Vaccine coverage only")
-    }
+    percentiles = {name: rng.uniform(0, 100, len(cases)) for name in RANKINGS}
     return cases, percentiles
 
 
@@ -237,9 +248,10 @@ def test_the_risk_panel_has_a_column_of_dots_for_each_ranking(figure):
         "Statistical",
         "Mechanistic",
         "Vaccine\ncoverage only",
+        "Prior\ncases",
     ]
     assert tuple(ax.get_ylim()) == (0, 100)
-    assert len(ax.collections) == 3 == len(swarms)
+    assert len(ax.collections) == 4 == len(swarms)
     # the places without a case have no dot
     with_cases = np.sort(cases[cases >= 1])
     for collection, (_, column, heights, areas) in zip(ax.collections, swarms):
@@ -273,7 +285,7 @@ def test_the_coverage_ranking_of_the_risk_panel_is_not_the_legend_grey(
     figure,
 ):
     colors = [color for _, color in figure.PANEL_C_RANKINGS.values()]
-    assert len(set(colors)) == 3
+    assert len(set(colors)) == 4
     legend_grey = np.array(figure.LEGEND_DOT_COLOR[:3])
     for color in colors:
         assert not np.allclose(mcolors.to_rgb(color), legend_grey, atol=0.1)
@@ -308,22 +320,29 @@ def test_the_columns_of_the_risk_panel_do_not_run_into_each_other(figure):
     # 60 places with a case at the very top of every ranking: the widest swarm
     rng = np.random.default_rng(2)
     cases = np.concatenate([rng.integers(1, 6, 59), [300]])
-    percentiles = {
-        name: rng.uniform(97, 100, len(cases))
-        for name in ("Statistical", "Mechanistic", "Vaccine coverage only")
-    }
-    fig, ax = plt.subplots(figsize=(7, 5))
+    percentiles = {name: rng.uniform(97, 100, len(cases)) for name in RANKINGS}
+    # four columns: the axes are as wide as panel a of the figure (12 inches)
+    fig, ax = plt.subplots(figsize=(12, 5))
     figure.plot_2026_risk_percentiles(ax, cases, percentiles)
-    box = ax.get_window_extent()
-    points_per_x = box.width * 72 / fig.dpi / np.diff(ax.get_xlim())[0]
-    edges = []
-    for collection in ax.collections:
-        x = (collection.get_offsets()[:, 0] - ax.get_xlim()[0]) * points_per_x
-        radius = np.sqrt(collection.get_sizes() / np.pi)
-        edges.append(((x - radius).min(), (x + radius).max()))
-    for (_, right), (left, _) in zip(edges, edges[1:]):
-        assert right < left
+    # space between the columns (more than the gap between two dots)
+    assert min(figure.column_clearances(ax)) > 5
     plt.close(fig)
+
+
+def test_label_gaps_measure_the_space_between_the_labels_of_the_columns(
+    figure,
+):
+    cases, percentiles = risk_panel_inputs()
+    gaps = []
+    for width in (6, 24):
+        fig, ax = plt.subplots(figsize=(width, 5))
+        figure.plot_2026_risk_percentiles(ax, cases, percentiles)
+        gaps.append(figure.label_gaps(ax))
+        plt.close(fig)
+    # one gap between each two labels, and wider axes leave more space
+    assert all(len(g) == 3 for g in gaps)
+    assert all(wide > narrow for wide, narrow in zip(gaps[1], gaps[0]))
+    assert min(gaps[1]) > 5
 
 
 def test_the_dots_of_the_risk_panel_have_an_edge_darker_than_their_face(
@@ -357,4 +376,191 @@ def test_beeswarm_offsets_toy_case_and_degenerate_input(figure):
     figure.plot_2026_risk_percentiles(
         ax, np.zeros(5), {k: v[:5] for k, v in percentiles.items()}
     )
+    plt.close(fig)
+
+
+def test_percentile_class_notes_give_the_expected_cases_of_each_class(
+    figure,
+):
+    percentile_class_notes = figure.percentile_class_notes
+    # 10 counties, two per class: expected cases 0.01, 0.05 | 0.2, 0.3 | 0.5, 0.8 | 1.0, 2.0 | 3.0, 5.0
+    rank = np.array([5, 15, 25, 35, 45, 55, 65, 75, 85, 95], dtype=float)
+    cases = np.array([0.01, 0.05, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0, 3.0, 5.0])
+    notes = percentile_class_notes(rank, cases)
+    assert notes == ["<0.2", "0.2–0.5", "0.5–1.0", "1.0–3.0", "≥3.0"]
+
+
+def test_the_map_classes_are_colored_by_the_middle_of_their_class_and_a_missing_value_stays_missing(
+    figure,
+):
+    # 10 counties with a percentile and one without: two per class, lowest first
+    percentiles = np.array(
+        [5, 15, 25, 35, 45, 55, np.nan, 65, 75, 85, 95], dtype=float
+    )
+    values = figure.risk_class_values(percentiles)
+    assert values[~np.isnan(values)].tolist() == [
+        10,
+        10,
+        30,
+        30,
+        50,
+        50,
+        70,
+        70,
+        90,
+        90,
+    ]
+    assert np.isnan(values[6])
+
+
+def test_log_limits_are_the_ticks_just_outside_the_values(figure):
+    # 1, 2, ... 9 times a power of ten, as low as possible and as high as needed
+    assert figure.tight_log_limits(380, 10500) == (300, 20000)
+    assert figure.tight_log_limits(520, 140000) == (500, 200000)
+    # a value on a tick stays on it
+    assert figure.tight_log_limits(100, 1000) == (100, 1000)
+
+
+def test_cases_captured_toy_case(figure):
+    # ten places at the percentiles 10, 20, ... 100; two have 10 cases each,
+    # the one at the top of the ranking and the one at the middle
+    percentiles = np.arange(10, 101, 10)
+    cases = np.zeros(10)
+    cases[[4, 9]] = 10
+    # the top 20% of the places is the two above the 80th percentile (90, 100):
+    # one of the two places with cases, so half of the cases
+    assert figure.cases_captured(percentiles, cases, 20) == pytest.approx(50)
+    assert figure.cases_captured(percentiles, cases, 100) == pytest.approx(100)
+    # no case anywhere: there is no share of them (NaN, not 0 or 100)
+    assert np.isnan(figure.cases_captured(percentiles, np.zeros(10), 20))
+
+
+def test_cases_captured_leaves_out_tied_places_that_cross_the_cutoff(figure):
+    # three places: the top one with 3 cases and two tied at the 50th percentile
+    # with 6 and 0 cases. The top 34% is 2 places: the tie group does not fit in them,
+    # so it is left out: 3 of the 9 cases (the top 67% fits it: 9 of 9)
+    percentiles = np.array([50.0, 50.0, 100.0])
+    cases = np.array([6.0, 0.0, 3.0])
+    assert figure.cases_captured(percentiles, cases, 34) == pytest.approx(
+        100 * 3 / 9
+    )
+    assert figure.cases_captured(percentiles, cases, 67) == pytest.approx(100)
+
+
+def test_the_risk_panel_writes_the_captured_share_above_each_column(figure):
+    cases, percentiles = risk_panel_inputs()
+    captured = {name: 10.0 * k + 5 for k, name in enumerate(RANKINGS)}
+    fig, ax = plt.subplots()
+    figure.plot_2026_risk_percentiles(ax, cases, percentiles, captured)
+    assert [t.get_text() for t in ax.texts] == ["5%", "15%", "25%", "35%"]
+    # above the axes, one over each column
+    assert all(t.get_position()[1] > 1 for t in ax.texts)
+    assert [t.get_position()[0] for t in ax.texts] == list(figure.PANEL_C_X)
+    # a dashed line where the top 20% starts: the 80th percentile
+    dashed = [ln for ln in ax.lines if ln.get_linestyle() == "--"]
+    assert len(dashed) == 1
+    assert list(dashed[0].get_ydata()) == [80, 80]
+    plt.close(fig)
+    # without `captured` there is neither
+    fig, ax = plt.subplots()
+    figure.plot_2026_risk_percentiles(ax, cases, percentiles)
+    assert not ax.texts and not ax.lines
+    plt.close(fig)
+
+
+def performance_all_cases(later_has_intervals=True):
+    rows = []
+    for metric in PERFORMANCE_METRICS:
+        for k, model in enumerate(RANKINGS):
+            for period in ("2022-2025", "2026"):
+                has = period == "2022-2025" or later_has_intervals
+                rows.append(
+                    {
+                        "metric": metric,
+                        "model": model,
+                        "condition": "All cases",
+                        "period": period,
+                        "value": 10.0 * (k + 1),
+                        "lower": 5.0 if has else np.nan,
+                        "upper": 95.0 if has else np.nan,
+                    }
+                )
+    return pl.DataFrame(rows)
+
+
+def test_each_metric_has_four_rankings_in_two_periods_with_a_gap(figure):
+    fig, ax = plt.subplots(figsize=(20, 4))
+    figure.plot_performance_bars_all_cases(
+        ax, performance_all_cases(), "2022-2025", "2026"
+    )
+    bars = [p for p in ax.patches if p.get_width() > 0]
+    assert len(bars) == 8 * len(PERFORMANCE_METRICS)
+    assert count_error_bars(ax) == len(bars)
+    # the y axis says which outcome the performance is of
+    assert ax.get_ylabel() == (
+        f"Performance,\n{figure.PERFORMANCE_LEVEL}+ cases (%)"
+    )
+    first = sorted(bars, key=lambda p: p.get_x())[:8]
+    centres = np.array([p.get_x() + p.get_width() / 2 for p in first])
+    # the rankings in the order of the panel, the earlier period first
+    assert [p.get_height() for p in first] == [10, 20, 30, 40] * 2
+    steps = np.diff(centres)
+    assert steps[[0, 1, 2, 4, 5, 6]] == pytest.approx(figure.BARS_STEP)
+    # a small gap between the two periods, and the metric centred on its tick
+    assert steps[3] == pytest.approx(
+        figure.BARS_STEP * (1 + figure.PERIOD_GAP)
+    )
+    assert centres.mean() == pytest.approx(0)
+    # the later period is lighter; the bars have the colours of panel a
+    colors = [c for _, c in figure.PANEL_C_RANKINGS.values()]
+    for k, p in enumerate(first):
+        assert mcolors.same_color(p.get_edgecolor(), colors[k % 4])
+        assert p.get_facecolor()[3] == pytest.approx(
+            figure.EARLIER_ALPHA if k < 4 else figure.LATER_ALPHA
+        )
+    # a legend for the colours and one for the shades, neither with a title
+    legends = [c for c in ax.get_children() if type(c).__name__ == "Legend"]
+    assert sorted(
+        [t.get_text() for t in lg.get_texts()] for lg in legends
+    ) == sorted([list(figure.PANEL_C_RANKINGS), ["2022\u20132025", "2026"]])
+    assert all(lg.get_title().get_text() == "" for lg in legends)
+    plt.close(fig)
+
+
+def test_a_later_year_without_intervals_has_no_error_bars_in_panel_c(figure):
+    fig, ax = plt.subplots(figsize=(20, 4))
+    figure.plot_performance_bars_all_cases(
+        ax, performance_all_cases(False), "2022-2025", "2026"
+    )
+    assert count_error_bars(ax) == 4 * len(PERFORMANCE_METRICS)
+    plt.close(fig)
+
+
+def test_rows_grid_makes_a_figure_as_tall_as_its_rows_add_up_to(figure):
+    fig = plt.figure()
+    inches = [3.0, 1.0, 2.0]
+    grid = figure.rows_grid(fig, inches)
+    assert fig.get_size_inches() == pytest.approx([20, sum(inches) / 0.95])
+    ax = [fig.add_subplot(grid[k]) for k in (0, 2)]
+    fig.canvas.draw()
+    heights = [a.get_position().height * fig.get_size_inches()[1] for a in ax]
+    # the rows are the heights asked for (the margins are outside the grid)
+    assert heights == pytest.approx([3.0, 2.0])
+    gap = (
+        ax[0].get_position().y0 - ax[1].get_position().y1
+    ) * fig.get_size_inches()[1]
+    assert gap == pytest.approx(1.0)
+    plt.close(fig)
+
+
+def test_compress_swarms_pulls_in_only_the_columns_that_are_too_wide(figure):
+    fig, ax = plt.subplots()
+    wide = ax.scatter([0.0, 0.8, -0.8], [1, 2, 3])
+    narrow = ax.scatter([1.0, 1.2, 0.8], [1, 2, 3])
+    figure.compress_swarms(
+        [(wide, 0.0, None, None), (narrow, 1.0, None, None)], 0.5
+    )
+    assert np.abs(wide.get_offsets()[:, 0]).max() == pytest.approx(0.5)
+    assert wide.get_offsets()[1, 0] == pytest.approx(0.5)
+    assert narrow.get_offsets()[:, 0].tolist() == [1.0, 1.2, 0.8]
     plt.close(fig)

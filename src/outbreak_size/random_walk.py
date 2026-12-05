@@ -223,9 +223,8 @@ class PartialPooledPoisson:
 
                 if self.state_vary_rw:
                     # random walk for the across-states variability over time
-                    # we could merge this plate with the one above, but I'm choosing to
-                    # keep them separate for clarity since this plate pertains to different
-                    # variables
+                    # separate plate from the one above: it pertains to
+                    # different variables
                     overall_sigma = numpyro.sample(
                         "overall_sigma", self.baseline
                     )

@@ -1,5 +1,5 @@
 """Script 06b: it prints the tables, asks for the models and writes the choice,
-run as the user runs it (a process with the tables in figures/)."""
+run as a command-line process, with the tables in figures/."""
 
 import json
 import os
@@ -12,10 +12,9 @@ import pytest
 from outbreak_size.county_scores import CONDITIONS
 from outbreak_size.model_selection import (
     LARGEST_GAP_COLUMN,
-    MEAN_AUROC_COLUMN,
     MEAN_GAP_COLUMN,
+    MEAN_SCORE_COLUMN,
     SUMMARY_LABEL,
-    WEIGHTED_GAP_COLUMN,
     YEARS,
 )
 
@@ -46,12 +45,11 @@ def write_tables(directory):
             if model.startswith("Stat")
             else "Mechanistic",
             "Model": model,
-            MEAN_AUROC_COLUMN: 80.0 - gap,
+            MEAN_SCORE_COLUMN: 80.0 - gap,
             MEAN_GAP_COLUMN: gap,
-            WEIGHTED_GAP_COLUMN: gap,
             LARGEST_GAP_COLUMN: 2 * gap,
         }
-        row.update({f"AUROC, 10+ (%), {y}": 80.0 for y in YEARS})
+        row.update({f"Average precision, 10+ (%), {y}": 80.0 for y in YEARS})
         s2.append(row)
     pl.from_dicts(s2).write_csv(
         os.path.join(
@@ -66,8 +64,8 @@ def write_tables(directory):
             "AUROC, 1+ (%)": 70.0,
             "AUROC, 5+ (%)": 71.0,
             "AUROC, 10+ (%)": 72.0,
-            "AUPRC, 5+ (%)": 5.0,
-            "AUPRC, 10+ (%)": 4.0,
+            "Average precision, 5+ (%)": 5.0,
+            "Average precision, 10+ (%)": 4.0,
         }
         for model in GAPS
     ]
@@ -126,14 +124,13 @@ def written(directory):
 def test_the_user_chooses_by_number_and_the_choice_is_written(directory):
     # the statistical models are listed by gap: B (0.1), A (0.4), C (0.9);
     # the mechanistic menu is the single-chain models by gap: M_LAST_TWO (0.0),
-    # M (0.3)
-    done = run(directory, "2\n2\nit is the model of the paper\ny\n")
+    # M (0.3) (the multi-chain model is listed but has no number)
+    done = run(directory, "2\n2\ny\n")
     assert done.returncode == 0, done.stderr
     record = written(directory)
     assert record["statistical"]["name"] == A
     assert record["mechanistic"]["name"] == M
-    assert record["rationale"] == "it is the model of the paper"
-    assert set(record["tables"]) == {"S1", "S2"}
+    assert set(record) == {"statistical", "mechanistic"}
     # the tables shown: the places with cases, and the models with their gaps
     assert "with 1+ cases" in done.stdout
     assert "multi-chain: MMR coverage, since 2019" in done.stdout
@@ -150,7 +147,7 @@ def test_the_user_chooses_by_number_and_the_choice_is_written(directory):
 
 
 def test_a_name_can_be_typed_and_the_choice_can_be_refused(directory):
-    done = run(directory, f"{C}\n2\nbecause\nn\n")
+    done = run(directory, f"{C}\n2\nn\n")
     assert done.returncode != 0
     assert "nothing was written" in done.stderr
     assert not os.path.exists(os.path.join(directory, "outputs"))
@@ -164,14 +161,12 @@ def test_the_models_can_be_given_for_a_run_without_questions(directory):
         B,
         "--mechanistic",
         M_LAST_TWO,
-        "--rationale",
-        "chosen on 2022-2025",
     )
     assert done.returncode == 0, done.stderr
     assert written(directory)["mechanistic"]["name"] == M_LAST_TWO
 
 
-def test_a_multi_chain_model_is_not_accepted_as_the_headline(directory):
+def test_a_multi_chain_model_is_refused_as_the_headline(directory):
     done = run(
         directory,
         "",
@@ -179,19 +174,9 @@ def test_a_multi_chain_model_is_not_accepted_as_the_headline(directory):
         A,
         "--mechanistic",
         M_MULTI,
-        "--rationale",
-        "x",
     )
     assert done.returncode != 0
-    assert "several chains" in done.stderr
-    assert not os.path.exists(os.path.join(directory, "outputs"))
-
-
-def test_no_reason_means_no_choice(directory):
-    done = run(directory, "1\n1\n\n")
-    assert done.returncode != 0
-    assert "a reason is needed" in done.stderr
-    assert not os.path.exists(os.path.join(directory, "outputs"))
+    assert "cannot be the headline" in done.stderr
 
 
 def test_without_the_tables_it_says_which_script_makes_them(tmp_path):
@@ -201,20 +186,21 @@ def test_without_the_tables_it_says_which_script_makes_them(tmp_path):
 
 
 def test_a_choice_made_before_is_shown_and_replaced_only_on_yes(directory):
-    first = run(directory, "2\n2\nthe first reason\ny\n")
+    first = run(directory, "2\n2\ny\n")
     assert first.returncode == 0, first.stderr
     assert "now chosen" not in first.stdout
     assert "Write outputs" in first.stdout
-    # a second run shows the choice and the reason, and asks to replace it
-    refused = run(directory, "1\n1\nthe second reason\nn\n")
+    chosen_first = written(directory)
+    # a second run shows the choice and asks to replace it
+    refused = run(directory, "1\n1\nn\n")
     assert "now chosen" in refused.stdout
-    assert "the first reason" in refused.stdout
+    assert chosen_first["statistical"]["name"] in refused.stdout
     assert "Replace outputs/headline_models.json?" in refused.stdout
     assert refused.returncode != 0
-    assert written(directory)["rationale"] == "the first reason"
-    replaced = run(directory, "1\n1\nthe second reason\ny\n")
+    assert written(directory) == chosen_first
+    replaced = run(directory, "1\n1\ny\n")
     assert replaced.returncode == 0, replaced.stderr
-    assert written(directory)["rationale"] == "the second reason"
+    assert written(directory) != chosen_first
     assert written(directory)["statistical"]["name"] == B
 
 
@@ -225,29 +211,27 @@ def test_a_file_that_cannot_be_read_does_not_stop_a_new_choice(directory):
     ) as f:
         f.write(
             '{"statistical": {"name": "Statistical: gone", "design": {}}, '
-            '"mechanistic": {"name": "x"}, "rationale": "", '
-            '"chosen_on": "", "tables": {}}'
+            '"mechanistic": {"name": "x"}}'
         )
-    done = run(directory, "1\n1\nbecause\ny\n")
+    done = run(directory, "1\n1\ny\n")
     assert done.returncode == 0, done.stderr
     assert "cannot be read" in done.stdout
     assert written(directory)["statistical"]["name"] == B
 
 
 def test_only_one_model_given_asks_for_the_other(directory):
-    done = run(directory, "1\nthe reason\ny\n", "--statistical", A)
+    done = run(directory, "1\ny\n", "--statistical", A)
     assert done.returncode == 0, done.stderr
     record = written(directory)
     assert record["statistical"]["name"] == A
     assert record["mechanistic"]["name"] == M_LAST_TWO
 
 
-def test_a_number_outside_the_table_or_a_multi_chain_name_is_asked_again(
-    directory,
-):
-    # 9 is not a number of the table (3 statistical models); the multi-chain
-    # model is no choice; then valid answers
-    done = run(directory, f"9\n1\n{M_MULTI}\n2\nbecause\ny\n")
+def test_a_number_outside_the_table_is_asked_again(directory):
+    # 9 is not a number of the table (3 statistical models), nor 99 of the
+    # mechanistic menu (2 models); then valid answers: the 2nd mechanistic model
+    # of the menu is M (M_LAST_TWO 0.0, M 0.3)
+    done = run(directory, "9\n1\n99\n2\ny\n")
     assert done.returncode == 0, done.stderr
     assert done.stdout.count("is not a number from 1 to") == 2
     assert written(directory)["statistical"]["name"] == B
@@ -257,11 +241,11 @@ def test_a_number_outside_the_table_or_a_multi_chain_name_is_asked_again(
 def test_the_help_text_runs():
     done = run(os.getcwd(), "", "--help")
     assert done.returncode == 0, done.stderr
-    assert "--statistical" in done.stdout and "--rationale" in done.stdout
+    assert "--statistical" in done.stdout and "--mechanistic" in done.stdout
 
 
 def test_a_run_with_the_models_given_says_what_it_replaces(directory):
-    first = run(directory, "1\n1\nthe first reason\ny\n")
+    first = run(directory, "1\n1\ny\n")
     assert first.returncode == 0, first.stderr
     second = run(
         directory,
@@ -270,13 +254,10 @@ def test_a_run_with_the_models_given_says_what_it_replaces(directory):
         A,
         "--mechanistic",
         M,
-        "--rationale",
-        "the second reason",
     )
     assert second.returncode == 0, second.stderr
-    assert "Replacing the earlier choice of" in second.stdout
-    assert "the first reason" in second.stdout
-    assert written(directory)["rationale"] == "the second reason"
+    assert "Replacing the earlier choice" in second.stdout
+    assert written(directory)["statistical"]["name"] == A
 
 
 def test_a_file_with_a_field_of_the_wrong_kind_does_not_stop_a_new_choice(
@@ -286,7 +267,7 @@ def test_a_file_with_a_field_of_the_wrong_kind_does_not_stop_a_new_choice(
     path = os.path.join(directory, "outputs", "headline_models.json")
     with open(path, "w") as f:
         f.write('{"statistical": "a string, not an object"}')
-    done = run(directory, "1\n1\nbecause\ny\n")
+    done = run(directory, "1\n1\ny\n")
     assert done.returncode == 0, done.stderr
     assert "cannot be read" in done.stdout
     assert written(directory)["statistical"]["name"] == B

@@ -38,7 +38,7 @@ def load_script():
 
 def test_the_georgia_places_come_from_regions_py_and_district_1_is_region_1():
     members = load_script().region_members()
-    # both Georgia places are keys of regions.py now, with their old lists
+    # both Georgia places are keys of regions.py, with these member lists
     assert members["Fulton, Gwinett"] == ["13121", "13135"]
     assert members["Forsyth, Fulton, Paulding"] == ["13117", "13121", "13223"]
     assert "Fulton and Gwynett" not in members

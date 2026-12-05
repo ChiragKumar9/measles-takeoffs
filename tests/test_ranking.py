@@ -51,3 +51,21 @@ def test_the_percentiles_of_many_places_spread_evenly_over_0_to_100():
     draws = rng.gamma(2.0, 1.0, size=(50, 101))
     ranks = np.sort(risk_percentile(draws))
     assert ranks == pytest.approx(np.arange(101.0))
+
+
+def test_the_number_of_units_in_the_top_share_does_not_gain_one_from_float_error():
+    from outbreak_size.ranking import top_share_count
+
+    assert 0.07 * 100 == 7.000000000000001  # plain ceil(0.07 * 100) is 8
+    assert top_share_count(0.07, 100) == 7
+    assert top_share_count(0.2, 3005) == 601
+    assert top_share_count(0.1, 10) == 1
+    assert top_share_count(0.34, 3) == 2  # 1.02: a unit is never lost
+    assert top_share_count(0.0, 50) == 0
+    # an array of shares gives an array of counts
+    assert top_share_count(np.array([0.0, 0.07, 0.5, 1.0]), 100).tolist() == [
+        0,
+        7,
+        50,
+        100,
+    ]

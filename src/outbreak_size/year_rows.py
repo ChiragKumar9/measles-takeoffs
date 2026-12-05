@@ -1,6 +1,6 @@
 """
-The places of one validation year, with their observed cases and the imports
-drawn for them: the rows that the draws of every model of the year are scored
+The places of one validation year, with their observed cases and their
+importation draws: the rows that the draws of every model of the year are scored
 on (analysis/table_model_performance_validation.py, and the scoring of the
 headline model on 2026).
 """
@@ -10,7 +10,6 @@ import os
 import numpy as np
 import polars as pl
 
-from outbreak_size.importation import draw_imports
 from outbreak_size.regions import higher_level_regions
 from outbreak_size.validation import (
     projection_twin_mask,
@@ -25,7 +24,6 @@ def validation_year_rows(
     output_dir: str,
     import_df: pl.DataFrame,
     analysis: pl.DataFrame,
-    seed: int,
     covariates: list[str],
 ):
     """
@@ -41,10 +39,9 @@ def validation_year_rows(
     without a county fips by name and year). `covariates` are the columns kept
     for the place files.
 
-    Returns the rows, the boolean array of the rows of the file that are kept
-    (to apply to the draws of the models, which have a column for every row of
-    the file) and the imports drawn for the places (n_draws, n_places), the
-    same for every model of the year.
+    Returns the rows and the boolean array of the rows of the file that are
+    kept (to apply to the draws of the models, which have a column for every
+    row of the file).
     """
     temp = pl.read_csv(
         os.path.join(output_dir, f"projection_dataset_{year}.csv"),
@@ -198,13 +195,7 @@ def validation_year_rows(
         1 - np.exp(-np.asarray(import_counts)),
         atol=1e-6,
     )
-    # a county's cases in a draw: its imported cases and, if there is at
-    # least one, the outbreak that follows (see total_case_draws)
-    import_draws = draw_imports(
-        np.asarray(import_counts),
-        np.random.default_rng([seed, year]),
-    )
-    return temp, keep, import_draws
+    return temp, keep
 
 
 def observed_county_years(analysis, missing):

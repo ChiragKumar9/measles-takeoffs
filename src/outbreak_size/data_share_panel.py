@@ -52,14 +52,15 @@ def shares(rows, kinds, column):
     }
 
 
-def plot_data_share(ax, rows, kinds, hatch):
+def plot_data_share(ax, rows, kinds, hatch, ncol=None):
     """
     The share of each kind among the county-years and among the cases of each
     period.
 
     rows: one row per county-year, with `period` (one of PERIODS), `kind` (one
     of `kinds`) and `cases`; kinds: the kinds in the order of the stack, the
-    first solid; hatch: {kind: the hatch of the kind, or None}.
+    first solid; hatch: {kind: the hatch of the kind, or None}; ncol: the
+    columns of the legend (default: one row of all the kinds).
     """
     with plt.rc_context({"hatch.linewidth": HATCH_LINEWIDTH}):
         for period in PERIODS:
@@ -138,7 +139,7 @@ def plot_data_share(ax, rows, kinds, hatch):
         ],
         loc="lower left",
         bbox_to_anchor=(0.0, 1.02),
-        ncol=len(kinds),
+        ncol=len(kinds) if ncol is None else ncol,
         frameon=True,
         edgecolor="black",
         fontsize=16,

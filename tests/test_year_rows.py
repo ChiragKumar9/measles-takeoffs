@@ -71,8 +71,8 @@ def test_the_twin_and_the_region_member_are_dropped_and_the_cases_come_from_the_
         "outbreak_size.year_rows.higher_level_regions",
         lambda: {"Region R": ["01005"]},
     )
-    places, keep, draws = validation_year_rows(
-        2026, str(tmp_path), import_df, analysis, seed=1, covariates=["x"]
+    places, keep = validation_year_rows(
+        2026, str(tmp_path), import_df, analysis, covariates=["x"]
     )
     # the projection twin of A and the member C of region R are dropped
     assert keep.tolist() == [True, False, True, False, True]
@@ -85,28 +85,11 @@ def test_the_twin_and_the_region_member_are_dropped_and_the_cases_come_from_the_
     assert [int(c) for c in places["cases_outbreak"]] == [4, 0, 2]
     assert places["year"].to_list() == [2026, 2025, 2026]
     assert "x" in places.columns
-    # imports are drawn for the three places, the same draws for every model
-    assert draws.shape == (N_DRAWS, 3)
-
-
-def test_the_imports_drawn_are_reproducible_from_the_seed_and_the_year(
-    files, monkeypatch
-):
-    tmp_path, import_df, analysis = files
-    monkeypatch.setattr(
-        "outbreak_size.year_rows.higher_level_regions", lambda: {}
+    # the importation draws of the three places
+    assert np.vstack(places["importation_probability_samples"]).shape == (
+        3,
+        N_DRAWS,
     )
-    first = validation_year_rows(
-        2026, str(tmp_path), import_df, analysis, seed=7, covariates=["x"]
-    )[2]
-    again = validation_year_rows(
-        2026, str(tmp_path), import_df, analysis, seed=7, covariates=["x"]
-    )[2]
-    other_seed = validation_year_rows(
-        2026, str(tmp_path), import_df, analysis, seed=8, covariates=["x"]
-    )[2]
-    assert np.array_equal(first, again)
-    assert not np.array_equal(first, other_seed)
 
 
 def test_a_probability_that_is_not_one_minus_exp_of_the_expected_imports_is_refused(
@@ -124,7 +107,7 @@ def test_a_probability_that_is_not_one_minus_exp_of_the_expected_imports_is_refu
     )
     with pytest.raises(AssertionError):
         validation_year_rows(
-            2026, str(tmp_path), wrong, analysis, seed=1, covariates=["x"]
+            2026, str(tmp_path), wrong, analysis, covariates=["x"]
         )
 
 

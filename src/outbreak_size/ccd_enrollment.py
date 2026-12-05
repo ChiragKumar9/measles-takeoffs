@@ -30,7 +30,7 @@ import re
 
 import numpy as np
 import polars as pl
-from scipy.spatial import cKDTree
+from scipy.spatial import cKDTree  # type: ignore
 
 MATCHED = ["name", "name+xy", "xy", "district_name"]
 _STOP = {"school", "schools", "the", "of", "and", "at", "sch"}

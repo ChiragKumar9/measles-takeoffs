@@ -21,8 +21,10 @@ jobs:
         with:
           enable-cache: true
 
-      # Only the `test` dependency group (pytest, numpy, polars, addfips), not
-      # the whole project: the tests use no data files and no model code.
+      # Only the `test` dependency group of pyproject.toml (the packages the
+      # tests import, with pytest), not the whole project: the tests use no
+      # data files (the few that read a file of data/ skip when it is
+      # absent).
       # `--no-build` makes uv install wheels only: a package that has none for
       # this Python fails at once, naming it, instead of starting a build
       # that needs system libraries.

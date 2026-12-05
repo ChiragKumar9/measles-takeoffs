@@ -15,6 +15,7 @@ from outbreak_size.coverage_effect import (
     effect_label,
     percent_change_per_pp,
 )
+from outbreak_size.figure_layout import align_panel_letters, inch_grid
 from outbreak_size.samples_io import load_samples
 
 data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
@@ -34,8 +35,13 @@ COVARIATE_SCALE = params["covariate_scale"]
 MMR_EFFECTIVENESS = params.get("mmr_effectiveness")
 
 
+# layout in inches: the height of each row of panels, the gap under each row
+ROW_INCHES = [5.5, 5.5]
+GAP_INCHES = [1.3]
+
+
 def setup_plot(nrows, ncols):
-    fig, ax = plt.subplots(nrows, ncols, figsize=(20, 15))
+    fig, ax = inch_grid(20, ROW_INCHES, GAP_INCHES, ncols, wspace=0.3)
     if nrows * ncols == 1:
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
@@ -303,7 +309,7 @@ if __name__ == "__main__":
 
     plot_num_points_average_coverage(df, fig, ax[1, 1])  # type: ignore
 
-    fig.tight_layout()
+    align_panel_letters(fig)
 
     # save
     fig.savefig(

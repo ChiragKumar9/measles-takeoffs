@@ -3,16 +3,17 @@ The case-concentration curves of analysis/figure_validation_and_risk_projections
 curves of simulated worlds. Every curve ranks the places by the very cases it
 adds up (the observed cases by themselves, each simulated world by its own
 cases), so there is no ranking by a model, a comparator or the vaccine coverage:
-the curve says how concentrated in a few places the cases are. cumulative_share
-is the share of the cases in the places at or below each percentile, and
-top_share turns it into the share in the highest x% of the places (the x axis
-of the figure). The percentile is that of outbreak_size.ranking (0 for the
-lowest place, 100 for the highest).
+the curve says how concentrated in a few places the cases are. share_below is
+the share of the cases that are not in the highest 100 - g% of the places for
+each percentile g of the grid, and top_share turns it into the share in the
+highest x% of the places (the x axis of the figure): the highest x% of n places
+are the top_share_count(x / 100, n) places with the most cases
+(outbreak_size.ranking).
 """
 
 import numpy as np
 
-from outbreak_size.ranking import percentile_of_scores
+from outbreak_size.ranking import top_share_count
 
 # the percentiles the curves are evaluated at
 GRID = np.linspace(0, 100, 1001)
@@ -21,20 +22,24 @@ STATISTICAL = "Statistical model"
 MECHANISTIC = "Mechanistic model"
 
 
-def cumulative_share(percentiles, cases, grid=GRID):
-    """The % of the cases that are in the places with a percentile at or below
-    each value of `grid` (places with the same percentile are all in or all
-    out, so the order of tied places does not matter)."""
-    order = np.argsort(np.asarray(percentiles, dtype=float), kind="stable")
-    sorted_percentiles = np.asarray(percentiles, dtype=float)[order]
-    cumulative = np.concatenate(
-        [[0.0], np.cumsum(np.asarray(cases, dtype=float)[order])]
-    )
-    total = cumulative[-1]
+def share_below(cases, grid=GRID):
+    """The % of the cases that are not in the highest 100 - g% of the places, for
+    each percentile g of `grid` (the mirror image of the % in the highest x%,
+    `top_share`). The highest x% of n places are the top_share_count(x / 100, n)
+    places with the most cases, so their share is the sum of those counts over
+    all the cases: the places are ranked by the very cases they add up, places
+    that tie have the same cases, and the order they come in changes no curve
+    (none is left out or counted whole). A step function, one step for each
+    place."""
+    ordered = np.sort(np.asarray(cases, dtype=float))[::-1]
+    total = ordered.sum()
     if total <= 0:
         return np.zeros(len(grid))
-    at_or_below = np.searchsorted(sorted_percentiles, grid, side="right")
-    return 100 * cumulative[at_or_below] / total
+    cumulative = np.concatenate([[0.0], np.cumsum(ordered)])
+    top = top_share_count(
+        (100 - np.asarray(grid, dtype=float)) / 100, len(ordered)
+    )
+    return 100 - 100 * cumulative[top] / total
 
 
 # --- simulated worlds ---------------------------------------------------------
@@ -43,39 +48,41 @@ def cumulative_share(percentiles, cases, grid=GRID):
 BAND = (2.5, 97.5)
 
 
-def self_ranked_curves(cases, among_cases=False, grid=GRID):
+def self_ranked_curves(cases, kept=None, grid=GRID):
     """
     The curve of each simulated world ranked by its own cases.
 
     cases: [n_worlds, n_places]. All the places are ranked among themselves
-    (`among_cases` False: places with the same cases in any order, which
-    changes no curve), or only the places with cases of the world, re-ranked among
-    themselves (`among_cases` True: tied places share the average rank). A
-    world with fewer than two places with cases has no such curve: its row is
-    NaN, and `world_band` leaves it out. Returns [n_worlds, len(grid)].
+    (`kept` None), or only the places `kept` ([n_worlds, n_places] or
+    [n_places] booleans), re-ranked among themselves: the top x% are then those
+    of the places kept, and a place kept with no cases counts as a place (the
+    outbreak cases of the introductions: the places seeded, or with a case,
+    whether or not the outbreak spread). A world with fewer than two places
+    ranked, or with no cases in them, has no curve: its row is NaN, and
+    `world_band` leaves it out. Returns [n_worlds, len(grid)] (`share_below`
+    of each world).
     """
     cases = np.asarray(cases, dtype=float)
+    kept = (
+        np.ones(cases.shape, dtype=bool)
+        if kept is None
+        else np.broadcast_to(np.asarray(kept, dtype=bool), cases.shape)
+    )
     curves = np.full((cases.shape[0], len(grid)), np.nan)
     for world, row in enumerate(cases):
-        if among_cases:
-            kept = row > 0
-            if kept.sum() < 2:
-                continue
-            curves[world] = cumulative_share(
-                percentile_of_scores(row[kept]), row[kept], grid
-            )
-        else:
-            curves[world] = cumulative_share(
-                percentile_of_scores(row, "ordinal"), row, grid
-            )
+        ranked = row[kept[world]]
+        if len(ranked) < 2 or ranked.sum() <= 0:
+            continue
+        curves[world] = share_below(ranked, grid)
     return curves
 
 
-def observed_curve(cases, among_cases=False, grid=GRID):
+def observed_curve(cases, kept=None, grid=GRID):
     """The curve of the observed cases ranked by themselves, as
-    `self_ranked_curves` ranks a world."""
+    `self_ranked_curves` ranks a world (`kept`: the places ranked, [n_places]
+    booleans)."""
     return self_ranked_curves(
-        np.asarray(cases, dtype=float)[None, :], among_cases, grid
+        np.asarray(cases, dtype=float)[None, :], kept, grid
     )[0]
 
 
@@ -115,8 +122,9 @@ def year_world_curves(sizes, seeded, imports):
     imports: the seeding of the worlds (future_seeding.draw_seeding, the same
     for every model of the year). Returns ({model: {"all": the cases with
     imports among all the places, "outbreak": the outbreak cases among the
-    places with outbreak cases}}, the curves of the imports alone among all the
-    places): each [n_worlds, len(GRID)].
+    places seeded, those whose outbreak size is zero included: the
+    introductions, as the observed places with a case are}}, the curves of the
+    imports alone among all the places): each [n_worlds, len(GRID)].
     """
     from outbreak_size.future_seeding import world_cases
 
@@ -125,6 +133,6 @@ def year_world_curves(sizes, seeded, imports):
         outbreak, total = world_cases(size, seeded, imports)
         curves[model] = {
             "all": self_ranked_curves(total),
-            "outbreak": self_ranked_curves(outbreak, among_cases=True),
+            "outbreak": self_ranked_curves(outbreak, kept=seeded),
         }
     return curves, self_ranked_curves(imports)

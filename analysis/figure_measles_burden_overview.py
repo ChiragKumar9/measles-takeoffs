@@ -19,6 +19,7 @@ from outbreak_size.baseline import (
     panel_c_coverage,
     trend_to_year,
 )
+from outbreak_size.figure_layout import align_panel_letters, inch_grid
 from outbreak_size.interventions import STATES_WITH_BANS
 from outbreak_size.scenarios import project_coverage_scenarios
 
@@ -36,8 +37,13 @@ with open("params.yml", "r") as f:
     params = yaml.safe_load(f)
 
 
+# layout in inches: the height of each row of panels, the gap under each row
+ROW_INCHES = [5.4, 5.4]
+GAP_INCHES = [1.8]
+
+
 def setup_plot(nrows, ncols):
-    fig, ax = plt.subplots(nrows, ncols, figsize=(20, 15))
+    fig, ax = inch_grid(20, ROW_INCHES, GAP_INCHES, ncols, wspace=0.2)
     if nrows * ncols == 1:
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
@@ -294,10 +300,7 @@ def map_fips_code_data(
         if cbar_orientation == "horizontal":
             cbar = fig.colorbar(
                 sm,
-                ax=ax,
-                shrink=0.7,  # Size of colorbar relative to axes
-                aspect=20,  # Ratio of long to short dimensions
-                pad=0.0,  # Distance between axes and colorbar
+                cax=ax.inset_axes([0.15, -0.08, 0.7, 0.04]),  # under the map
                 extend="neither",  # Add arrow at top ('neither', 'both', 'min', 'max')
                 orientation="horizontal",
             )
@@ -472,6 +475,8 @@ def map_fips_code_data(
         )
 
     # Remove axis
+    if cbar_orientation == "horizontal":
+        ax.set_anchor("N")  # the map hugs the top of its cell
     ax.set_axis_off()
 
     return fig, ax
@@ -639,10 +644,11 @@ if __name__ == "__main__":
     )
     df = pl.concat([df, missing], how="diagonal_relaxed")
 
-    # "New York City" cases were assigned to Kings (00_explore_data.py:176),
-    # but the 2025 row still has fips 36061 (Manhattan) because there's no
-    # 2024 NY vaccine data to join against for any county; fix it to Kings'
-    # own fips (36047) so it isn't plotted on the wrong county
+    # "New York City" cases are assigned to Kings
+    # (outbreak_size.outbreaks.process_outbreaks_df), but the 2025 row has
+    # fips 36061 (Manhattan) because there is no 2024 NY vaccine data to join
+    # against for any county; set it to Kings' own fips (36047) so it is not
+    # plotted on the wrong county
     df = df.with_columns(
         fips=pl.when(
             (pl.col("state") == "New York") & (pl.col("county") == "Kings")
@@ -1782,7 +1788,7 @@ if __name__ == "__main__":
     print("\nProjection files saved successfully!")
     print("=" * 80 + "\n")
 
-    plt.tight_layout(rect=(0, 0, 1, 1))
+    align_panel_letters(fig)
     fig.savefig(
         os.path.join(fig_dir, "figure_measles_burden_overview.png"),
         dpi=300,
@@ -1814,7 +1820,7 @@ if __name__ == "__main__":
         .otherwise(pl.col("fips"))
     ).with_columns(
         # a few remaining region-level/state-level rows that addfips can't
-        # resolve by name; R01-map-only placements (see plan)
+        # resolve by name; placements used only on the R01 case map
         fips=pl.when(
             (pl.col("state") == "Iowa") & (pl.col("county") == "Eastern")
         )

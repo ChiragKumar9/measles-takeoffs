@@ -272,7 +272,8 @@ def test_the_arizona_counties_are_the_ones_without_rows_in_the_note():
     }
 
 
-# the real files: the numbers measured when the plan was made
+# the real files of data/: the counts below were measured on these files (the
+# tests skip when the files are absent)
 DATA = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 FILE_2026 = os.path.join(DATA, "measles_2026_case_assignments.csv")
 FILE_SC = os.path.join(DATA, "measles_2025_case_assignments_SC.csv")

@@ -23,8 +23,8 @@ from outbreak_size.validation import (
 
 
 def test_the_variant_of_the_existing_fit_files_has_no_suffix():
-    # these fits (negative binomial, natural scale) were made before there
-    # were variants, and their file names have to stay valid
+    # the default variant (negative binomial, natural scale) adds no suffix, so
+    # the file names of existing fits stay valid
     assert variant_file_suffix("negative_binomial", "natural") == ""
 
 

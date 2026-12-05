@@ -26,6 +26,7 @@ from outbreak_size.convergence import fit_with_fallback as _fit_with_fallback
 fit_with_fallback = partial(
     _fit_with_fallback, neff_min=NEFF_MIN, max_divergences=MAX_DIVERGENCES
 )
+from outbreak_size.model_colors import STATISTICAL_COLOR
 from outbreak_size.model_inputs import apply_covariate_scale, log_attack_rate
 from outbreak_size.samples_io import save_samples
 
@@ -347,8 +348,8 @@ if __name__ == "__main__":
                     median,
                     yerr=[median - lower, upper - median],
                     fmt="o",
-                    ecolor="blue",
-                    c="blue",
+                    ecolor=STATISTICAL_COLOR,
+                    c=STATISTICAL_COLOR,
                     capsize=0,
                     alpha=0.4,
                 )

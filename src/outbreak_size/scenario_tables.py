@@ -13,6 +13,8 @@ because they are large.
 """
 
 import math
+from collections.abc import Callable
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
@@ -23,7 +25,9 @@ from outbreak_size.ranking import risk_percentile
 from outbreak_size.validation import require_same_fips
 
 
-def importation_for_year(importation_samples, importation_count_samples):
+def importation_for_year(
+    importation_samples, importation_count_samples
+) -> Callable[[int], Any]:
     """
     `year -> (probability, counts)`: the importation draws of a year, each
     (n_draws, n_counties). `importation_samples` is either a function of the
@@ -90,14 +94,6 @@ def _quantiles_by_column(samples, percents):
     return result
 
 
-def percent_averted(intervention, baseline):
-    """The percent of the baseline's cases that the intervention averts (0
-    where the baseline has no cases): positive means cases averted."""
-    return jnp.where(
-        baseline > 0, ((baseline - intervention) / baseline) * 100, 0.0
-    )
-
-
 def clamp_to_baseline(intervention, predictions, baseline, intervened):
     """
     The outbreak-size draws of an intervention that never exceed the
@@ -110,8 +106,8 @@ def clamp_to_baseline(intervention, predictions, baseline, intervened):
     size in a draw (the model has counties, mostly in states with a negative
     coefficient of the susceptible fraction, where it would). The counties the
     intervention does not touch keep the intervention's own draws, whatever
-    they are against the baseline's (the two runs only differ there by the
-    chance of the sampler). `predictions` and `baseline` are
+    they are against the baseline's (the draws of the two runs share the random
+    key of scripts 07 and 11). `predictions` and `baseline` are
     (n_draws, n_counties) of the same counties; `intervened` is (n_counties,)
     booleans. Not for remove_bans, which lowers the coverage: the clamp would
     hide the cases it adds.
@@ -540,8 +536,8 @@ def county_intervention_effects(
     intervention, in each vaccination scenario and year: one row per county,
     year, scenario and intervention, with the change in that year and the
     cumulative change since the first year (mean, median and 95% interval over
-    the draws), the county's risk percentiles under the intervention, its
-    population, and the doses the intervention needs (outbreak_size.doses): the
+    the draws), its population, and the doses the intervention needs
+    (outbreak_size.doses): the
     kindergarten cohort of the county, the increase in coverage that the
     intervention gives that year (percentage points, 0 where the intervention
     leaves the coverage below the scenario's baseline), the doses for the
@@ -596,10 +592,6 @@ def county_intervention_effects(
                 first_fips_list, baseline_fips, fips_to_idx
             )
 
-            # Get population for common counties
-            common_pop = jnp.array(
-                [fips_to_location[f]["pop"] for f in common_fips]
-            )
             # the county columns of the rows of every year
             county_locations = [
                 fips_to_location.get(
@@ -682,11 +674,6 @@ def county_intervention_effects(
                 # Free memory
                 del baseline_samples, intervention_pkg, pred
 
-                # --- SINGLE-YEAR risk percentiles ---
-                intervention_count_rank, intervention_incidence_rank = (
-                    risk_ranks(i_county, common_pop)
-                )
-
                 # --- SINGLE-YEAR percent change (intervention vs baseline for this year only) ---
                 # Shape: (n_samples, n_common_counties)
                 pct_change_samples = percent_change(i_county, b_county)
@@ -759,12 +746,6 @@ def county_intervention_effects(
                             * len(common_fips),
                             # whether the intervention changes this county
                             "intervened": intervened.tolist(),
-                            "intervention_count_risk_percentile": _float_column(
-                                intervention_count_rank
-                            ),
-                            "intervention_incidence_risk_percentile": _float_column(
-                                intervention_incidence_rank
-                            ),
                             "pct_change_mean": _float_column(pct_change_mean),
                             "pct_change_median": _float_column(
                                 pct_change_median
@@ -796,7 +777,6 @@ def county_intervention_effects(
 
                 # Free memory after processing this year
                 del b_county, i_county, cumulative_pct_change_samples
-                del intervention_count_rank, intervention_incidence_rank
 
             # Free cumulative arrays before moving to next intervention
             del (
@@ -811,526 +791,328 @@ def county_intervention_effects(
     )
 
 
-def state_intervention_effects(
-    interventions,
-    vaccination_scenarios,
-    future_years,
-    load_baseline,
-    load_intervention,
-    locations,
-    importation_samples,
-    importation_count_samples,
-    baseline_fips,
-    scenario_labels,
-    intervention_labels,
-    load_coverage_change,
-    clamp_draws=True,
-):
+# --- the strategies, composed from the interventions that treat every county --
+# Script 11 runs an intervention that treats EVERY county a strategy could
+# treat (analysis/10_nme_policy_scenarios.py). A strategy that treats some of
+# those counties, whole or in part, takes the draws of its counties from that
+# run and the baseline's draws everywhere else; a county treated in the share s
+# has the share s of its averted cases in every draw. The baseline is the run
+# of script 11 without an intervention (the draws of the same code, posterior
+# and random key as the interventions').
+
+
+def composed_package(baseline, intervention_pkg, shares=None):
     """
-    The percent change in outbreak size of each state under each
-    intervention, in each vaccination scenario and year: one row per state,
-    year, scenario and intervention, as `county_intervention_effects` but
-    for the sum of the state's counties (`locations` has fips, state, pop and
-    kindergarten_cohort of each county). The inputs are those of
-    `county_intervention_effects`. The doses of a state are the sum of the
-    doses of its counties (each county's increase in coverage floored at 0
-    before its doses are computed), in the counties the intervention projects;
-    its kindergarten cohort is the sum of those counties' cohorts.
+    The draws of a strategy made of the counties of an intervention (what
+    script 11 saved: predictions, fips, intervention_applied). `shares`
+    (n_counties, from 0 to 1) is the share of each county that the strategy
+    treats (the intervened counties whole if None). A treated county has
+    share * intervention + (1 - share) * baseline in every draw (a share of a
+    county is the same share of its averted cases, which may be negative, in
+    every draw: nothing is clamped); every other
+    county has the baseline's draws. `baseline` and the predictions are
+    (n_draws, n_counties) of the same counties. Returns the package with these
+    predictions and the treated counties as intervened.
     """
-    fips_to_idx = {f: i for i, f in enumerate(baseline_fips)}
-    importation = importation_for_year(
-        importation_samples, importation_count_samples
-    )
-
-    fips_to_state = dict(zip(locations["fips"], locations["state"]))
-    fips_to_cohort = dict(
-        zip(locations["fips"], locations["kindergarten_cohort"])
-    )
-
-    # Calculate state populations
-    state_pop = locations.group_by("state").agg(
-        pl.col("pop").sum().alias("state_pop")
-    )
-    state_to_pop = dict(zip(state_pop["state"], state_pop["state_pop"]))
-
-    all_rows = []
-
-    # Loop through all combinations
-    for vac_scenario in vaccination_scenarios:
-        print(f"Processing vaccination scenario: {vac_scenario}")
-
-        for intervention in interventions:
-            print(f"  Processing intervention: {intervention}")
-
-            # Track cumulative cases by STATE across years
-            cumulative_baseline_by_state = {}
-            cumulative_intervention_by_state = {}
-
-            # Get FIPS mapping from first year
-            first_year = future_years[0]
-            first_pkg = load_intervention(
-                intervention, vac_scenario, first_year
-            )
-            first_fips_list = first_pkg["fips"]
-            common_fips, baseline_col_idx, proj_col_idx = _common_counties(
-                first_fips_list, baseline_fips, fips_to_idx
-            )
-
-            # Create mapping from common_fips to states
-            fips_states = [
-                fips_to_state.get(f, "Unknown") for f in common_fips
-            ]
-            unique_states = list(set(fips_states))
-
-            # Pre-compute which column indices belong to which state
-            state_to_col_indices = {}
-            for state in unique_states:
-                state_to_col_indices[state] = jnp.array(
-                    [i for i, s in enumerate(fips_states) if s == state]
-                )
-
-            del first_pkg
-
-            # the kindergarten cohort of each projected county, and the
-            # doses since the first year of each state
-            cohort = np.array(
-                [fips_to_cohort[f] for f in common_fips], dtype=float
-            )
-            state_cohort = {
-                state: float(
-                    cohort[np.asarray(state_to_col_indices[state])].sum()
-                )
-                for state in unique_states
-            }
-            cumulative_doses_by_state = {state: 0.0 for state in unique_states}
-
-            for year in future_years:
-                imp, imp_count = importation(year)
-                baseline_samples = load_baseline(vac_scenario, year)
-                intervention_pkg = load_intervention(
-                    intervention, vac_scenario, year
-                )
-                require_same_fips(
-                    intervention_pkg["fips"],
-                    first_fips_list,
-                    f"{intervention} {vac_scenario} {year}",
-                )
-                # the intervention's draws, clamped to the baseline's in the
-                # intervened counties (`clamp_to_baseline`)
-                pred, _ = intervention_draws(
-                    intervention,
-                    baseline_samples[:, baseline_col_idx],
-                    intervention_pkg,
-                    proj_col_idx,
-                    clamp_draws,
-                )
-
-                # the doses of the cohort of this year in each county (as in
-                # county_intervention_effects: a county missing from the
-                # coverage changes is an error), summed to the states
-                coverage_change = load_coverage_change(
-                    intervention, vac_scenario, year
-                )
-                change = np.array(
-                    [coverage_change[f] for f in common_fips], dtype=float
-                )
-                county_doses = additional_doses(cohort, change)
-                doses_by_state = {
-                    state: float(
-                        county_doses[
-                            np.asarray(state_to_col_indices[state])
-                        ].sum()
-                    )
-                    for state in unique_states
-                }
-                for state in unique_states:
-                    cumulative_doses_by_state[state] += doses_by_state[state]
-
-                # Calculate cases for this year (county level)
-                # Shape: (n_samples, n_common_counties)
-                b_county = cases_with_importations(
-                    baseline_samples[:, baseline_col_idx],
-                    imp[:, baseline_col_idx],
-                    imp_count[:, baseline_col_idx],
-                )
-                i_county = cases_with_importations(
-                    pred,
-                    imp[:, baseline_col_idx],
-                    imp_count[:, baseline_col_idx],
-                )
-
-                # Free county-level data immediately
-                del baseline_samples, intervention_pkg, pred
-
-                # Aggregate to state level for this year
-                b_state_year = {}
-                i_state_year = {}
-
-                for state in unique_states:
-                    col_indices = state_to_col_indices[state]
-                    # Sum across counties in this state for each sample
-                    # Shape: (n_samples,)
-                    b_state_year[state] = jnp.sum(
-                        b_county[:, col_indices], axis=1
-                    )
-                    i_state_year[state] = jnp.sum(
-                        i_county[:, col_indices], axis=1
-                    )
-
-                # Free county arrays
-                del b_county, i_county
-
-                # --- SINGLE-YEAR risk percentiles at state level ---
-                # Stack all states' samples for this year
-                # Shape: (n_samples, n_states)
-                i_state_year_array = jnp.stack(
-                    [i_state_year[state] for state in unique_states], axis=1
-                )
-                state_pops = jnp.array(
-                    [state_to_pop[state] for state in unique_states]
-                )
-                (
-                    intervention_count_rank_states,
-                    intervention_incidence_rank_states,
-                ) = risk_ranks(i_state_year_array, state_pops)
-
-                # Accumulate across years at state level
-                if not cumulative_baseline_by_state:
-                    cumulative_baseline_by_state = b_state_year
-                    cumulative_intervention_by_state = i_state_year
-                else:
-                    for state in unique_states:
-                        cumulative_baseline_by_state[state] = (
-                            cumulative_baseline_by_state[state]
-                            + b_state_year[state]
-                        )
-                        cumulative_intervention_by_state[state] = (
-                            cumulative_intervention_by_state[state]
-                            + i_state_year[state]
-                        )
-
-                # Calculate percent changes at STATE level for each sample
-                for idx, state in enumerate(unique_states):
-                    # --- SINGLE-YEAR percent change (intervention vs baseline for this year only) ---
-                    # Shape: (n_samples,)
-                    pct_change = _float_summary(
-                        percent_change(
-                            i_state_year[state], b_state_year[state]
-                        )
-                    )
-
-                    # --- CUMULATIVE percent change ---
-                    # Shape: (n_samples,)
-                    cumulative_pct_change = _float_summary(
-                        percent_change(
-                            cumulative_intervention_by_state[state],
-                            cumulative_baseline_by_state[state],
-                        )
-                    )
-
-                    all_rows.append(
-                        {
-                            "state": state,
-                            "year": year,
-                            "vaccination_scenario": scenario_labels[
-                                vac_scenario
-                            ],
-                            "intervention": intervention_labels[intervention],
-                            "intervention_count_risk_percentile": float(
-                                intervention_count_rank_states[idx]
-                            ),
-                            "intervention_incidence_risk_percentile": float(
-                                intervention_incidence_rank_states[idx]
-                            ),
-                            "pct_change_mean": pct_change["mean"],
-                            "pct_change_median": pct_change["median"],
-                            "pct_change_p025": pct_change["p025"],
-                            "pct_change_p975": pct_change["p975"],
-                            "cumulative_pct_change_mean": cumulative_pct_change[
-                                "mean"
-                            ],
-                            "cumulative_pct_change_median": cumulative_pct_change[
-                                "median"
-                            ],
-                            "cumulative_pct_change_p025": cumulative_pct_change[
-                                "p025"
-                            ],
-                            "cumulative_pct_change_p975": cumulative_pct_change[
-                                "p975"
-                            ],
-                            "kindergarten_cohort": state_cohort[state],
-                            "additional_doses": doses_by_state[state],
-                            "cumulative_additional_doses": cumulative_doses_by_state[
-                                state
-                            ],
-                        }
-                    )
-
-                # Free year-level state data
-                del b_state_year, i_state_year
-                del i_state_year_array
-                del (
-                    intervention_count_rank_states,
-                    intervention_incidence_rank_states,
-                )
-
-            # Free cumulative state arrays before moving to next intervention
-            del cumulative_baseline_by_state, cumulative_intervention_by_state
-
-    # Sort for easier reading
-    return pl.DataFrame(all_rows).sort(
-        ["vaccination_scenario", "intervention", "year", "state"]
-    )
-
-
-AVERTED_GROUPS = (
-    "single_year_pct_averted",
-    "cumulative_pct_averted",
-    "single_year_pct_averted_touched",
-    "cumulative_pct_averted_touched",
-)
-
-
-def _nationwide_row(
-    scenario_label, intervention_label, year, single, total, averted=None
-):
-    row = {
-        "vaccination_scenario": scenario_label,
-        "intervention": intervention_label,
-        "year": year,
-        "single_year_cases_mean": single["mean"],
-        "single_year_cases_median": single["median"],
-        "single_year_cases_p025": single["p025"],
-        "single_year_cases_p975": single["p975"],
-        "cumulative_cases_mean": total["mean"],
-        "cumulative_cases_median": total["median"],
-        "cumulative_cases_p025": total["p025"],
-        "cumulative_cases_p975": total["p975"],
-    }
-    # the percent of the baseline's cases that the intervention averts, in
-    # every county and in the counties it intervenes ("touched"), in the year
-    # and since the first year: empty for a baseline row
-    for group in AVERTED_GROUPS:
-        for statistic in ("median", "p025", "p975"):
-            row[f"{group}_{statistic}"] = (
-                None if averted is None else averted[group][statistic]
-            )
-    return row
-
-
-def nationwide_summary(
-    interventions,
-    vaccination_scenarios,
-    future_years,
-    load_baseline,
-    load_intervention,
-    importation_samples,
-    importation_count_samples,
-    baseline_fips,
-    scenario_labels,
-    intervention_labels,
-    clamp_draws=True,
-):
-    """
-    The nationwide cases (the sum of all counties) with every vaccination
-    scenario and intervention: one row per scenario, intervention ("baseline"
-    for none) and year, with the mean, median and 95% interval over the draws
-    of the cases in that year and cumulative since the first year. The rows of
-    the interventions also have the percent of the baseline's cases that the
-    intervention averts (positive: averted; the median and 95% interval over the
-    draws), in the year and since the first year, for all the counties and for
-    the counties the intervention changes only ("touched"). All the cases
-    include the importations. The inputs are those of
-    `county_intervention_effects`.
-    """
-    fips_to_idx = {f: i for i, f in enumerate(baseline_fips)}
-    importation = importation_for_year(
-        importation_samples, importation_count_samples
-    )
-
-    all_rows = []
-
-    # First, process baseline scenarios (no intervention)
-    for vac_scenario in vaccination_scenarios:
-        print(f"Processing baseline for vaccination scenario: {vac_scenario}")
-
-        cumulative_baseline_nationwide = None
-
-        for year in future_years:
-            imp, imp_count = importation(year)
-            baseline_samples = load_baseline(vac_scenario, year)
-
-            # Calculate cases for this year across all counties
-            # Shape: (n_samples, n_counties)
-            b_nationwide = cases_with_importations(
-                baseline_samples, imp, imp_count
-            )
-
-            # Sum across all counties for each sample
-            # Shape: (n_samples,)
-            b_nationwide_total = jnp.sum(b_nationwide, axis=1)
-
-            del baseline_samples, b_nationwide
-
-            # Calculate single-year summary statistics
-            single_year = _float_summary(b_nationwide_total)
-
-            # Accumulate across years
-            if cumulative_baseline_nationwide is None:
-                cumulative_baseline_nationwide = b_nationwide_total
-            else:
-                cumulative_baseline_nationwide = (
-                    cumulative_baseline_nationwide + b_nationwide_total
-                )
-
-            # Append the results for this year
-            all_rows.append(
-                _nationwide_row(
-                    scenario_labels[vac_scenario],
-                    "baseline",
-                    year,
-                    single_year,
-                    _float_summary(cumulative_baseline_nationwide),
-                )
-            )
-
-            del b_nationwide_total
-
-        del cumulative_baseline_nationwide
-
-    # Now process interventions
-    for vac_scenario in vaccination_scenarios:
-        print(
-            f"Processing interventions for vaccination scenario: {vac_scenario}"
+    baseline = np.asarray(baseline)
+    predictions = np.asarray(intervention_pkg["predictions"])
+    if shares is None:
+        shares = np.asarray(
+            intervention_pkg["intervention_applied"], dtype=float
         )
+    shares = np.asarray(shares, dtype=float)
+    composed = baseline + shares[None, :] * (predictions - baseline)
+    return {
+        **intervention_pkg,
+        "predictions": jnp.asarray(composed),
+        "intervention_applied": (shares > 0).tolist(),
+    }
 
-        for intervention in interventions:
-            print(f"  Processing intervention: {intervention}")
 
-            cumulative_intervention_nationwide = None
-            # the baseline's cases in the counties both runs project, and the
-            # cases of both runs in the intervened counties, since the first year
-            cumulative_baseline_common = None
-            cumulative_baseline_touched = None
-            cumulative_intervention_touched = None
+def averted_cases_by_year(
+    load_baseline,
+    load_intervention,
+    scenario,
+    intervention,
+    future_years,
+    importation,
+    baseline_fips,
+):
+    """
+    For each year, `(year, averted, baseline_cases)`, both (n_draws,
+    n_counties) float32: the cases that treating a county WHOLE averts
+    ((baseline - intervention) draws times the probability of an import,
+    negative where the intervention has more cases; 0 in the counties the
+    intervention does not change) and the
+    baseline's cases with importations. `load_baseline(scenario, year)` is the
+    draws of the run without an intervention and `load_intervention(
+    intervention, scenario, year)` the package of the intervention (the
+    counties of `baseline_fips`, in its order); `importation(year)` the
+    importation draws (`importation_for_year`).
+    """
+    for year in future_years:
+        probability, counts = importation(year)
+        # float32 (counts of cases and probabilities are far inside its
+        # precision) halves the memory of these (n_draws, n_counties) arrays
+        baseline = np.asarray(load_baseline(scenario, year), dtype=np.float32)
+        pkg = load_intervention(intervention, scenario, year)
+        require_same_fips(
+            pkg["fips"], baseline_fips, f"{intervention} {scenario} {year}"
+        )
+        treated = np.asarray(pkg["intervention_applied"], dtype=bool)
+        probability = np.asarray(probability, dtype=np.float32)
+        predictions = np.asarray(pkg["predictions"], dtype=np.float32)
+        averted = np.where(
+            treated[None, :],
+            (baseline - predictions) * probability,
+            np.float32(0.0),
+        )
+        baseline_cases = baseline * probability + np.asarray(
+            counts, dtype=np.float32
+        )
+        del baseline, predictions, pkg
+        yield year, averted, baseline_cases
 
-            # Get FIPS mapping from first year
-            first_year = future_years[0]
-            first_pkg = load_intervention(
-                intervention, vac_scenario, first_year
-            )
-            first_fips_list = first_pkg["fips"]
-            common_fips, baseline_col_idx, proj_col_idx = _common_counties(
-                first_fips_list, baseline_fips, fips_to_idx
-            )
-            del first_pkg
 
-            for year in future_years:
-                imp, imp_count = importation(year)
-                baseline_samples = load_baseline(vac_scenario, year)
-                intervention_pkg = load_intervention(
-                    intervention, vac_scenario, year
-                )
-                require_same_fips(
-                    intervention_pkg["fips"],
-                    first_fips_list,
-                    f"{intervention} {vac_scenario} {year}",
-                )
-                pred, intervened = intervention_draws(
-                    intervention,
-                    baseline_samples[:, baseline_col_idx],
-                    intervention_pkg,
-                    proj_col_idx,
-                    clamp_draws,
-                )
-                touched = jnp.array(np.flatnonzero(intervened))
+def cumulative_averted(
+    load_baseline,
+    load_intervention,
+    scenario,
+    intervention,
+    future_years,
+    importation,
+    baseline_fips,
+):
+    """
+    The cases that treating each county whole averts, summed over the years
+    (n_draws, n_counties, float32), and the baseline's cases of all the
+    counties and years (n_draws,): the inputs of the curves of the cases
+    averted along a ranked list of counties (`spend_curve`).
+    """
+    averted_total, baseline_total = None, None
+    for _, averted, baseline_cases in averted_cases_by_year(
+        load_baseline,
+        load_intervention,
+        scenario,
+        intervention,
+        future_years,
+        importation,
+        baseline_fips,
+    ):
+        year_total = baseline_cases.sum(axis=1, dtype=np.float64)
+        if averted_total is None:
+            averted_total, baseline_total = averted, year_total
+        else:
+            averted_total = averted_total + averted
+            baseline_total = baseline_total + year_total
+    return averted_total, baseline_total
 
-                # Calculate the cases of both runs in the common counties
-                b_county = cases_with_importations(
-                    baseline_samples[:, baseline_col_idx],
-                    imp[:, baseline_col_idx],
-                    imp_count[:, baseline_col_idx],
-                )
-                i_county = cases_with_importations(
-                    pred,
-                    imp[:, baseline_col_idx],
-                    imp_count[:, baseline_col_idx],
-                )
 
-                del baseline_samples, intervention_pkg, pred
+def effects_of_units(averted, units):
+    """The effect of treating each unit of a ranked list whole, (n_draws,
+    n_units): `units` has the column indices of the counties of every unit (a
+    county, or the counties of a state)."""
+    return np.stack([averted[:, unit].sum(axis=1) for unit in units], axis=1)
 
-                # Sum across all counties (and across the intervened ones)
-                # for each sample. Shape: (n_samples,)
-                i_nationwide_total = jnp.sum(i_county, axis=1)
-                b_common_total = jnp.sum(b_county, axis=1)
-                i_touched_total = jnp.sum(i_county[:, touched], axis=1)
-                b_touched_total = jnp.sum(b_county[:, touched], axis=1)
 
-                del i_county, b_county
-
-                # Calculate single-year summary statistics
-                single_year = _float_summary(i_nationwide_total)
-
-                # Accumulate across years
-                if cumulative_intervention_nationwide is None:
-                    cumulative_intervention_nationwide = i_nationwide_total
-                    cumulative_baseline_common = b_common_total
-                    cumulative_intervention_touched = i_touched_total
-                    cumulative_baseline_touched = b_touched_total
-                else:
-                    cumulative_intervention_nationwide = (
-                        cumulative_intervention_nationwide + i_nationwide_total
-                    )
-                    cumulative_baseline_common = (
-                        cumulative_baseline_common + b_common_total
-                    )
-                    cumulative_intervention_touched = (
-                        cumulative_intervention_touched + i_touched_total
-                    )
-                    cumulative_baseline_touched = (
-                        cumulative_baseline_touched + b_touched_total
-                    )
-
-                averted = {
-                    "single_year_pct_averted": _float_summary(
-                        percent_averted(i_nationwide_total, b_common_total)
-                    ),
-                    "cumulative_pct_averted": _float_summary(
-                        percent_averted(
-                            cumulative_intervention_nationwide,
-                            cumulative_baseline_common,
-                        )
-                    ),
-                    "single_year_pct_averted_touched": _float_summary(
-                        percent_averted(i_touched_total, b_touched_total)
-                    ),
-                    "cumulative_pct_averted_touched": _float_summary(
-                        percent_averted(
-                            cumulative_intervention_touched,
-                            cumulative_baseline_touched,
-                        )
-                    ),
-                }
-
-                # Append the results for this year
-                all_rows.append(
-                    _nationwide_row(
-                        scenario_labels[vac_scenario],
-                        intervention_labels[intervention],
-                        year,
-                        single_year,
-                        _float_summary(cumulative_intervention_nationwide),
-                        averted,
-                    )
-                )
-
-                del i_nationwide_total, b_common_total
-                del i_touched_total, b_touched_total
-
-            del cumulative_intervention_nationwide, cumulative_baseline_common
-            del cumulative_intervention_touched, cumulative_baseline_touched
-
-    # Sort for easier reading
-    return pl.DataFrame(all_rows, infer_schema_length=None).sort(
-        ["vaccination_scenario", "intervention", "year"]
+def spend_curve(effects, costs, grid, whole_units):
+    """
+    The effect of treating the units of a ranked list, the first one first,
+    as a function of the doses spent. `effects` (n_draws, n_units) is the
+    effect of treating each unit whole and `costs` (n_units) its doses (a
+    unit that costs nothing is left out); `grid` are the doses to evaluate.
+    Returns (n_draws, len(grid)): the effect of the units paid for at each
+    dose, plus, unless `whole_units`, the share of the next unit that the
+    doses left pay for (a share of a unit has that share of its effect).
+    NaN beyond the doses of the whole list.
+    """
+    costs = np.asarray(costs, dtype=float)
+    keep = costs > 0
+    effects = np.asarray(effects)[:, keep]
+    costs = costs[keep]
+    grid = np.asarray(grid, dtype=float)
+    n = len(costs)
+    paid_for = np.concatenate(
+        [np.zeros((effects.shape[0], 1)), np.cumsum(effects, axis=1)], axis=1
     )
+    spent = np.concatenate([[0.0], np.cumsum(costs)])
+    whole = np.searchsorted(spent[1:], grid, side="right")  # units paid for
+    curve = paid_for[:, whole]
+    if not whole_units:
+        nxt = np.minimum(whole, n - 1)
+        share = np.where(
+            whole < n, (grid - spent[np.minimum(whole, n)]) / costs[nxt], 0.0
+        )
+        curve = curve + effects[:, nxt] * share[None, :]
+    curve[:, grid > spent[-1]] = np.nan
+    return curve
+
+
+def _add_summary(row, name, samples):
+    """Add the median and the 95% interval of the draws (a 1-d array) to
+    the row as name_median, name_p025 and name_p975."""
+    p025, median, p975 = np.percentile(samples, [2.5, 50, 97.5])
+    row[f"{name}_median"] = float(median)
+    row[f"{name}_p025"] = float(p025)
+    row[f"{name}_p975"] = float(p975)
+
+
+def _treated_effect(averted, shares, one_hot):
+    """The cases a strategy averts in the counties it treats, per draw: nationwide (n_draws)
+    and by state (n_draws, n_states). `shares` is the share of each county (n_counties), the
+    same in every draw, or (n_draws, n_counties) with the counties of each draw (the random
+    strategy)."""
+    shares = np.asarray(shares, dtype=np.float32)
+    if shares.ndim == 1:
+        return (
+            (averted @ shares).astype(np.float64),
+            (averted @ (shares[:, None] * one_hot)).astype(np.float64),
+        )
+    weighted = averted * shares
+    return (
+        weighted.sum(axis=1, dtype=np.float64),
+        (weighted @ one_hot).astype(np.float64),
+    )
+
+
+def strategy_effects(
+    strategies,
+    scenario,
+    future_years,
+    load_baseline,
+    load_intervention,
+    load_coverage_change,
+    importation,
+    baseline_fips,
+    locations,
+    scenario_label,
+):
+    """
+    The nationwide and state effects of strategies in a vaccination scenario,
+    one pass over the draws of each intervention the strategies are made of.
+    `strategies` is a list of dicts with `label`, `budget` (a label), `base`
+    (the intervention, as in script 11) and `shares` (n_counties, the share of
+    each county of `baseline_fips` that the strategy treats; or (n_draws,
+    n_counties) for a strategy with counties of its own in each draw, whose
+    doses and counties treated are the means over the draws). `locations` has
+    fips, state and kindergarten_cohort of the counties;
+    `load_coverage_change(intervention, scenario, year)` is {fips: the
+    coverage of the intervention minus the scenario's baseline coverage
+    (percentage points)}. Returns (nationwide rows, state rows), polars
+    frames with one row per strategy and year (and state): the percent of the
+    baseline's cases averted (median and 95% interval over the draws) in the
+    year and since the first year, the cases averted, the doses of the
+    strategy (2 doses per child added to the vaccinated, in the share treated,
+    by year and since the first year), the counties it treats and, for the
+    nationwide rows, the cases averted per 10,000 doses.
+    """
+    fips_to_state = dict(zip(locations["fips"], locations["state"]))
+    states = [fips_to_state[f] for f in baseline_fips]
+    state_names = sorted(set(states))
+    one_hot = np.array(
+        [[s == name for name in state_names] for s in states], dtype=np.float32
+    )
+    cohort_of = dict(zip(locations["fips"], locations["kindergarten_cohort"]))
+    cohort = np.array([cohort_of[f] for f in baseline_fips], dtype=float)
+    national_rows, state_rows = [], []
+    for base in dict.fromkeys(s["base"] for s in strategies):
+        mine = [s for s in strategies if s["base"] == base]
+        total = {id(s): {} for s in mine}
+        for year, averted, baseline_cases in averted_cases_by_year(
+            load_baseline,
+            load_intervention,
+            scenario,
+            base,
+            future_years,
+            importation,
+            baseline_fips,
+        ):
+            change = load_coverage_change(base, scenario, year)
+            cost = additional_doses(
+                cohort, np.array([change[f] for f in baseline_fips])
+            )
+            nation_baseline = baseline_cases.sum(axis=1, dtype=np.float64)
+            state_baseline = baseline_cases @ one_hot
+            for s in mine:
+                shares = np.asarray(s["shares"], dtype=np.float32)
+                nation, state = _treated_effect(averted, shares, one_hot)
+                # the doses: one number, or one per draw for counties of the draw's own
+                doses_by_draw = (
+                    (shares * cost).sum(axis=1)
+                    if shares.ndim == 2
+                    else float((shares * cost).sum())
+                )
+                doses = float(np.mean(doses_by_draw))
+                run = total[id(s)]
+                for key, value in (
+                    ("nation", nation),
+                    ("nation_baseline", nation_baseline),
+                    ("state", state),
+                    ("state_baseline", state_baseline.astype(np.float64)),
+                    ("doses", doses_by_draw),
+                ):
+                    run[key] = run.get(key, 0) + value
+                row = {
+                    "vaccination_scenario": scenario_label,
+                    "strategy": s["label"],
+                    "budget": s["budget"],
+                    "year": year,
+                    "counties_treated": int(
+                        round(float((shares > 0).sum(axis=-1).mean()))
+                    ),
+                    "doses": doses,
+                    "cumulative_doses": float(np.mean(run["doses"])),
+                }
+                _add_summary(row, "cases_averted", nation)
+                _add_summary(
+                    row, "pct_averted", 100 * nation / nation_baseline
+                )
+                _add_summary(row, "cumulative_cases_averted", run["nation"])
+                _add_summary(
+                    row,
+                    "cumulative_pct_averted",
+                    100 * run["nation"] / run["nation_baseline"],
+                )
+                if np.all(run["doses"] > 0):
+                    # [cases per draw] / [doses] * 10,000 [doses]
+                    _add_summary(
+                        row,
+                        "cumulative_cases_averted_per_10k_doses",
+                        1e4 * run["nation"] / run["doses"],
+                    )
+                national_rows.append(row)
+                state_pct = (
+                    100
+                    * state
+                    / np.where(state_baseline > 0, state_baseline, np.nan)
+                )
+                state_pct_total = (
+                    100
+                    * run["state"]
+                    / np.where(
+                        run["state_baseline"] > 0,
+                        run["state_baseline"],
+                        np.nan,
+                    )
+                )
+                state_doses = (
+                    ((shares * cost) @ one_hot).mean(axis=0)
+                    if shares.ndim == 2
+                    else ((shares * cost)[:, None] * one_hot).sum(axis=0)
+                )
+                for j, name in enumerate(state_names):
+                    srow = {
+                        "vaccination_scenario": scenario_label,
+                        "strategy": s["label"],
+                        "budget": s["budget"],
+                        "year": year,
+                        "state": name,
+                        "doses": float(state_doses[j]),
+                    }
+                    _add_summary(srow, "pct_averted", state_pct[:, j])
+                    _add_summary(
+                        srow, "cumulative_pct_averted", state_pct_total[:, j]
+                    )
+                    state_rows.append(srow)
+            del averted, baseline_cases
+    return pl.DataFrame(national_rows), pl.DataFrame(state_rows)

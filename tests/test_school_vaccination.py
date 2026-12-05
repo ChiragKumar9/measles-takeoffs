@@ -348,7 +348,7 @@ def test_placeholder_rates_and_zero_enrollment():
 
 
 def test_rates_outside_0_to_100_are_missing_and_logged():
-    # an error, not a rate near the edge: not clipped (method changed from clipping)
+    # an error, not a rate near the edge: not clipped
     log = sv.QCLog()
     out = sv.missing_rates_outside_range(
         schools(
@@ -825,8 +825,8 @@ def test_chen_bento_schools_inherit_the_reported_type_at_their_point():
 
 
 # --- source selection -----------------------------------------------------------------------
-# (the method changed: one source for each state and school year, not the Washington Post
-# replacing Chen & Bento county by county, and no state lists)
+# (one source for each state and school year, chosen whole: the Washington
+# Post does not replace Chen & Bento county by county)
 
 
 def selection_rows(source, state, year, n, rate=90.0, county="A"):

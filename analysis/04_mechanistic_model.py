@@ -8,7 +8,6 @@ from scipy import stats
 
 from outbreak_size.mechanistic import (
     fit_mechanistic,
-    limit_to_population,
     poisson_log_likelihood,
     theory_sizes,
 )
@@ -86,10 +85,10 @@ if __name__ == "__main__":
                 "of the likelihood near the best"
             )
 
-            # The mean of every place, limited to the population (a place
-            # cannot have more cases than people): the predictive
-            # distribution of the cases of a place is Poisson(mu)
-            mu = limit_to_population(fit["mean"], population)
+            # The mean of every place, with no limit by the population (as
+            # for the statistical models): the predictive distribution of
+            # the cases of a place is Poisson(mu)
+            mu = fit["mean"]
             median = stats.poisson.ppf(0.5, mu)
             lower = stats.poisson.ppf(0.025, mu)
             upper = stats.poisson.ppf(0.975, mu)
@@ -117,10 +116,8 @@ if __name__ == "__main__":
                         "mu": mu,
                         "llf": poisson_log_likelihood(observed_outbreaks, mu),
                         "k": fit["n_parameters"],
-                        # the coverage the places were fitted with, and the
-                        # mean not limited by the population
+                        # the coverage the places were fitted with
                         "coverage": coverage,
-                        "mean_not_limited_by_population": fit["mean"],
                         "log_threshold": fit["log_threshold"],
                         "slope": fit["slope"],
                     },

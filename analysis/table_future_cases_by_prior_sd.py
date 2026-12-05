@@ -24,12 +24,16 @@ import numpy as np
 import polars as pl
 import yaml
 
+from outbreak_size.console import report_table
 from outbreak_size.future_cases import (
     cumulative_total_draws,
     national_total_draws,
 )
-from outbreak_size.future_seeding import load_future_seeding
-from outbreak_size.samples_io import load_samples
+from outbreak_size.future_seeding import (
+    baseline_risk_by_year,
+    load_future_seeding,
+)
+from outbreak_size.samples_io import LazyDraws
 from outbreak_size.scenario_tables import cases_with_importations, draw_summary
 from outbreak_size.scenarios import VACCINATION_SCENARIO_LABELS
 
@@ -42,6 +46,7 @@ output_dir = os.path.join(
 figures_dir = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "figures"
 )
+data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
 PRIOR_SDS = params["prior_sd_comparison"]
 # the outbreak years projected by script 07
@@ -56,16 +61,28 @@ def projection_file(scenario, year, sd):
     )
 
 
-def load_future_imports():
+def scenario_draws(scenario, year, sd):
+    """The draws of a scenario and year of the fit with prior sd `sd`, as script 07 saved them."""
+    return np.asarray(
+        LazyDraws({(scenario, year): projection_file(scenario, year, sd)})[
+            (scenario, year)
+        ]
+    )
+
+
+def load_future_imports(sd):
     """The seeding of the years projected (outbreak_size.future_seeding): the
     probability that each county is seeded and its expected imports of a year,
-    from the places with cases per import and the imports of 2025 with their
-    spread (the same draws for every scenario and sd)."""
+    from the places with cases per import and the imports of 2025, each with
+    its spread (the same levels in every scenario). The places beyond the imports
+    are placed by the local risk of the baseline projections of the fit with
+    the prior sd `sd`."""
     return load_future_seeding(
         output_dir,
-        os.path.join(os.path.dirname(os.path.dirname(__file__)), "data"),
+        data_dir,
         params["future_seeding"],
         params["seed"],
+        baseline_risk_by_year(output_dir, sd),
     )
 
 
@@ -97,17 +114,14 @@ def future_case_table():
             "script 07 for each sd of prior_sd_comparison, for example: "
             + ", ".join(missing[:3])
         )
-    seeding = load_future_imports()
-    fips = seeding.fips
-    rows = []
-    for scenario in VACCINATION_SCENARIO_LABELS:
-        for sd in PRIOR_SDS:
-            totals = []
-            for year in YEARS:
-                probability, counts = seeding(year)
-                draws = np.asarray(
-                    load_samples(projection_file(scenario, year, sd))
-                )
+    seedings = {sd: load_future_imports(sd) for sd in PRIOR_SDS}
+    fips = seedings[PRIOR_SDS[0]].fips
+    year_totals = {}
+    for sd in PRIOR_SDS:
+        for year in YEARS:
+            probability, counts = seedings[sd](year)
+            for scenario in VACCINATION_SCENARIO_LABELS:
+                draws = scenario_draws(scenario, year, sd)
                 assert draws.shape == probability.shape, (
                     scenario,
                     year,
@@ -116,12 +130,15 @@ def future_case_table():
                     probability.shape,
                 )
                 assert draws.shape[1] == len(fips), (scenario, year, sd)
-                totals.append(
-                    national_total_draws(
-                        cases_with_importations(draws, probability, counts)
-                    )
+                year_totals[(scenario, sd, year)] = national_total_draws(
+                    cases_with_importations(draws, probability, counts)
                 )
-                rows.append(summary_row(scenario, sd, str(year), totals[-1]))
+    rows = []
+    for scenario in VACCINATION_SCENARIO_LABELS:
+        for sd in PRIOR_SDS:
+            totals = [year_totals[(scenario, sd, year)] for year in YEARS]
+            for year, total in zip(YEARS, totals):
+                rows.append(summary_row(scenario, sd, str(year), total))
             rows.append(
                 summary_row(
                     scenario,
@@ -133,30 +150,26 @@ def future_case_table():
     return pl.from_dicts(rows)
 
 
-def print_cumulative(table):
+def cumulative_report(table):
+    """One row per vaccination scenario and prior sd: the cumulative cases of 2027-2030, as the median (95% interval) and the mean."""
     cumulative = table.filter(pl.col("Years") == CUMULATIVE_LABEL)
-    print(f"Cases {CUMULATIVE_LABEL}: mean [95% interval] for each sd")
-    for scenario in VACCINATION_SCENARIO_LABELS:
-        parts = []
-        means = []
+    rows = []
+    for scenario, label in VACCINATION_SCENARIO_LABELS.items():
         for sd in PRIOR_SDS:
             row = cumulative.filter(
                 (pl.col("Scenario key") == scenario)
                 & (pl.col("Globals prior sd") == sd)
             ).row(0, named=True)
-            means.append(row["Mean cases"])
-            parts.append(
-                f"sd {sd}: {row['Mean cases']:,.0f} "
-                f"[{row['2.5th percentile']:,.0f}, "
-                f"{row['97.5th percentile']:,.0f}]"
+            rows.append(
+                {
+                    "Vaccination scenario": label,
+                    "Prior sd": sd,
+                    f"Median cases {CUMULATIVE_LABEL}": f"{row['Median cases']:,.0f}",
+                    "95% interval": f"{row['2.5th percentile']:,.0f} to {row['97.5th percentile']:,.0f}",
+                    "Mean cases": f"{row['Mean cases']:,.0f}",
+                }
             )
-        ratio = (
-            f"   ratio of means, sd {PRIOR_SDS[1]} / sd {PRIOR_SDS[0]}: "
-            f"{means[1] / means[0]:.2f}"
-            if len(PRIOR_SDS) == 2
-            else ""
-        )
-        print(f"  {scenario:22s} " + "   ".join(parts) + ratio)
+    return pl.from_dicts(rows)
 
 
 if __name__ == "__main__":
@@ -172,5 +185,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     table = future_case_table()
     table.write_csv(args.out)
-    print(f"Wrote {args.out} ({table.height} rows)")
-    print_cumulative(table)
+    report_table(
+        cumulative_report(table),
+        args.out,
+        "Projected US measles cases 2027-2030 by vaccination scenario and prior sd",
+        "Cases of the whole US summed over 2027-2030 (importations included), one row per vaccination scenario and prior sd of "
+        "the globals (the sd 10 fit is the primary one). The file has these totals for every year too (one row per scenario, sd and year); "
+        "this printout shows only the 2027-2030 totals.",
+        {
+            "Median cases / Mean cases": "median and mean over the posterior draws of the total over 2027-2030",
+            "95% interval": "2.5th to 97.5th percentile of the draws of that total",
+        },
+    )

@@ -6,25 +6,26 @@ for the cases including imports, and the places that had many cases.
 The input is one row per place and year (every place the table scores, see
 place_scores), with the cases it had, the sociodemographic covariates of the place,
 and the score of each model (columns STATISTICAL_SCORE and MECHANISTIC_SCORE, higher
-is higher risk; for the statistical model the event-matched score of LEVEL cases,
-outbreak_size.event_scores). A
-model flags the highest `share` of the scores of a year, the rule of the table's
-sensitivity and specificity (county_scores.top_share_metrics); places that tie at
-the cutoff are all flagged. The places with at
-least `level` cases are put in four groups: flagged by both models, by the
-statistical model only, by the mechanistic model only, or by neither.
+is higher risk; the event-matched score of LEVEL cases for the cases including imports,
+outbreak_size.event_scores). A model flags the highest `share` of the scores of ALL
+the places of a year (the rule of the table's sensitivity and specificity,
+county_scores.top_share_metrics); places that tie across the cutoff are left out. The
+places with at least `level` cases are put in four groups: flagged by both models, by
+the statistical model only, by the mechanistic model only, or by neither.
 
-The cases found. For a share x, the share of the cases of the places with at least
-`level` cases that are in the places a model ranks in the highest x% of the places
-with a case (cases_found, the curve of the figure), for each year and averaged over
-the years that have such a place (mean_cases_found). Two baselines are ranked the
-same way and flag no places: the population of the place and the cases it had in
-the years before (the prior-cases ranking of the scoring table), the score of a
-place with no prior case tying with the others at the average percentile.
+The concentration of the outbreak cases. For a share x, the share of all the outbreak
+cases of the places with a case that are in the places a model ranks in the highest x%
+of the places with a case (cases_found, the curve of the figure), for each year and
+averaged over the years (mean_cases_found). Two baselines are ranked the same way and
+flag no places: the population of the place and the cases it had in the years before
+(the prior-cases ranking of the scoring table), the score of a place with no prior
+case tying with the others at the average percentile.
 """
 
 import numpy as np
 import polars as pl
+
+from outbreak_size.ranking import top_share_count
 
 STATISTICAL_SCORE = "Statistical score"
 MECHANISTIC_SCORE = "Mechanistic score"
@@ -36,17 +37,19 @@ BASELINE_SCORES = [POPULATION_SCORE, PRIOR_CASES_SCORE]
 STATISTICAL_FLAG = "Statistical flagged"
 MECHANISTIC_FLAG = "Mechanistic flagged"
 GROUPS = ["Both", "Statistical only", "Mechanistic only", "Neither"]
-# the rule of the discordance figure: the highest SHARE of the scores of the places
-# with a case flagged (as in the table's sensitivity), the places with at least LEVEL
-# outbreak cases (the column OUTCOME) compared
-SHARE = 0.10
+# the rule of the discordance figure: the highest SHARE of the scores of all the places
+# flagged (as in the table's sensitivity), the places with at least LEVEL cases (the
+# column OUTCOME, all the cases including imports) compared
+SHARE = 0.20
 LEVEL = 10
-OUTCOME = "cases_outbreak"
-# the places the figure draws (discordance_places), written by
-# analysis/table_flag_discordance_places.py
+OUTCOME = "cases"
+# the outbreak cases (no imports) of the concentration curve
+OUTBREAK_OUTCOME = "cases_outbreak"
+# the places the figure draws (discordance_places) and the places with a case of the
+# concentration curve (concentration_places), written by
+# analysis/table_window_validation.py for the years 2022-2026
 PLACES_FILE_NAME = "flag_discordance_places.csv"
-# the same for 2026 (the same two models, the headline models)
-PLACES_FILE_NAME_2026 = "flag_discordance_places_2026.csv"
+CONCENTRATION_FILE_NAME = "outbreak_concentration_places.csv"
 # the vaccination and sociodemographic covariates compared, with their labels
 COVARIATES = {
     "estimated_mmr_cov": "MMR coverage",
@@ -66,17 +69,18 @@ COVARIATES = {
 def top_share_flags(score, share):
     """
     Which places have the highest `share` of the scores: the ceil(share * n)
-    highest. Places that tie at the cutoff cannot be split into a yes and a no
-    (the table's metrics split such places in proportion; a flag has no
-    proportion), so all of them are flagged: when a tie crosses the cutoff,
-    more than ceil(share * n) places are flagged.
+    highest. Places that tie cannot be split into a yes and a no: they are all
+    flagged or all left out, and a tie that crosses the cutoff is left out, so
+    fewer than ceil(share * n) places can be flagged.
     """
     score = np.asarray(score, dtype=float)
     if np.isnan(score).any():
         raise ValueError("a place has no score")
-    flagged = int(np.ceil(share * len(score)))
-    cutoff = np.sort(score)[::-1][flagged - 1]
-    return score >= cutoff
+    flagged = top_share_count(share, len(score))
+    ordered = np.sort(score)[::-1]
+    cutoff = ordered[flagged - 1]
+    crosses = flagged < len(score) and ordered[flagged] == cutoff
+    return score > cutoff if crosses else score >= cutoff
 
 
 def add_flags(places, share):
@@ -115,28 +119,38 @@ def add_groups(places, level, outcome="cases"):
     )
 
 
+def risk_classes(score, shares=(0.2, 0.4, 0.6, 0.8)):
+    """
+    The class of each place by its score, for the maps of the risk percentile:
+    0 for the lowest 20% of the places up to 4 for the highest 20%. The class of
+    a place is the number of the sets of the highest `shares` of the places
+    (`top_share_flags`) that hold it; the sets are nested, so the classes are
+    counts of places (the highest 20% of n places are the ceil(0.2 n) of the
+    flags, the next class the places up to ceil(0.4 n), and so on) and a tie
+    across a boundary falls in the lower class, as the flags leave it out.
+    `score` has no missing value.
+    """
+    score = np.asarray(score, dtype=float)
+    return sum(top_share_flags(score, share).astype(int) for share in shares)
+
+
 def discordance_places(
     places, first_year, share=SHARE, level=LEVEL, outcome=OUTCOME
 ):
     """
-    The places the discordance figure draws: of the places with a case in
-    `first_year` or later, those with at least `level` cases in `outcome`, most
-    cases first (the order of `places` breaks ties). `places` is every place the
-    table scores, with the columns STATISTICAL_SCORE and MECHANISTIC_SCORE, the
-    BASELINE_SCORES (population and prior cases, higher is higher risk) and the
-    COVARIATES. Each place has its group (flagged by both models, by one, or by
-    neither: a model flags the highest `share` of the scores of the places with a
-    case of its year), the percentile of each model's score and of each baseline
-    among the places with a case of its year, and each covariate in its own units and as a percentile among
-    ALL the places of its year. The places that neither model flagged are kept,
-    for the denominators of the cases found (cases_found); the file holds the
-    scores of no other place.
+    The places the discordance figure draws: of the places of `first_year` or
+    later, those with at least `level` cases in `outcome`, most cases first (the
+    order of `places` breaks ties). `places` is every place the table scores, with
+    the columns STATISTICAL_SCORE and MECHANISTIC_SCORE, the BASELINE_SCORES
+    (population and prior cases, higher is higher risk) and the COVARIATES. Each
+    place has its group (flagged by both models, by one, or by neither: a model
+    flags the highest `share` of the scores of ALL the places of its year), the
+    percentile of each model's score and of each baseline among all the places of
+    its year, and each covariate in its own units and as a percentile among all
+    the places of its year.
     """
     places = add_percentiles(places, list(COVARIATES))
-    flagged = add_flags(
-        places.filter((pl.col("cases") >= 1) & (pl.col("year") >= first_year)),
-        share,
-    )
+    flagged = add_flags(places.filter(pl.col("year") >= first_year), share)
     flagged = add_percentiles(
         flagged, [STATISTICAL_SCORE, MECHANISTIC_SCORE, *BASELINE_SCORES]
     )
@@ -158,31 +172,55 @@ def discordance_places(
     )
 
 
-def cases_found(places, column, shares, outcome=OUTCOME):
+def concentration_places(places, first_year):
     """
-    The share (%) of the cases (`outcome`) of `places`, the places of ONE year
-    with enough cases (discordance_places, the groups of every kind), that are in
-    the places a model ranks in the highest x% of the places with a case of the
-    year, for each x of `shares` (fractions, 0.10 for the top 10%). `column` is the
-    percentile of the model's score ("<STATISTICAL_SCORE> percentile"). A place is
-    in the highest x% when its percentile is above 100 - 100 x: with the share
-    SHARE this is the set of places the model flags when no places tie at the
-    cutoff (a tie at the cutoff is flagged whole by top_share_flags, and ranked at
-    its average percentile here).
+    The places of the concentration curve: those with a case, of `first_year` or
+    later, with their outbreak cases and the percentile of each model's score and
+    of each baseline among the places with a case of their year. `places` is every
+    place the table scores, with the outbreak-case scores in the columns
+    STATISTICAL_SCORE and MECHANISTIC_SCORE and the BASELINE_SCORES.
     """
+    with_case = places.filter(
+        (pl.col("cases") >= 1) & (pl.col("year") >= first_year)
+    )
+    with_case = add_percentiles(
+        with_case, [STATISTICAL_SCORE, MECHANISTIC_SCORE, *BASELINE_SCORES]
+    )
+    return with_case.select(
+        "year",
+        "fips",
+        OUTBREAK_OUTCOME,
+        f"{STATISTICAL_SCORE} percentile",
+        f"{MECHANISTIC_SCORE} percentile",
+        *[f"{c} percentile" for c in BASELINE_SCORES],
+    )
+
+
+def cases_found(places, column, shares, outcome=OUTBREAK_OUTCOME):
+    """
+    The share (%) of the cases (`outcome`) of `places`, the places with a case of
+    ONE year (concentration_places), that are in the places a model ranks in the
+    highest x% of the places with a case of the year, for each x of `shares`
+    (fractions, 0.10 for the top 10%). `column` is the percentile of the model's
+    score ("<STATISTICAL_SCORE> percentile"). The highest x% are the first
+    ceil(x * places) places; places with the same percentile (a tie) are all in
+    or all out, so a tie that crosses the cutoff is left out (as the table of the
+    cases captured does, window_scores.capture_curve).
+    """
+    from outbreak_size.window_scores import capture_curve
+
     cases = places[outcome].to_numpy().astype(float)
     percentile = places[column].to_numpy()
     if cases.sum() == 0:
         raise ValueError("no cases in the places of the year")
+    curve = capture_curve(percentile, cases)
+    ks = [top_share_count(share, len(curve)) for share in shares]
     return np.array(
-        [
-            100 * cases[percentile > 100 * (1 - share)].sum() / cases.sum()
-            for share in shares
-        ]
+        [100 * (curve[k - 1] if k > 0 else 0.0) / cases.sum() for k in ks]
     )
 
 
-def mean_cases_found(grouped, column, shares, outcome=OUTCOME):
+def mean_cases_found(grouped, column, shares, outcome=OUTBREAK_OUTCOME):
     """
     The mean over the years that have a place with enough cases of cases_found
     (every such year the same weight). Returns the mean for each x of `shares`
@@ -227,18 +265,18 @@ def group_counts(grouped):
 
 
 def add_percentiles(places, columns):
-    """The percentile rank (0 to 100, ties at their average rank) of each
-    covariate among all the places of the same year, in new columns named
-    "<covariate> percentile". A place with no value has no percentile."""
+    """The percentile (0 for the lowest place, 100 for the highest, ties at their
+    average rank: the scale of outbreak_size.ranking.percentile_of_scores, the
+    percentile of Figure 4a) of each column among all the places of the same year,
+    in new columns named "<column> percentile". A place with no value has no
+    percentile."""
+
+    def percentile(c):
+        ranks = pl.col(c).rank("average") - 1
+        return (100 * ranks / ranks.max()).over("year")
+
     return places.with_columns(
-        [
-            (
-                100
-                * pl.col(c).rank("average").over("year")
-                / pl.col(c).count().over("year")
-            ).alias(f"{c} percentile")
-            for c in columns
-        ]
+        [percentile(c).alias(f"{c} percentile") for c in columns]
     )
 
 

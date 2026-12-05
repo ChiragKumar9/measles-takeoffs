@@ -19,6 +19,7 @@ from outbreak_size.flag_discordance import (
     add_groups,
     add_percentiles,
     cases_found,
+    concentration_places,
     covariate_gaps,
     different_covariates,
     discordance_places,
@@ -48,15 +49,15 @@ def test_the_highest_share_of_the_scores_is_flagged():
     ]
 
 
-def test_a_tie_across_the_cutoff_flags_all_the_tied_places():
+def test_a_tie_across_the_cutoff_is_left_out():
     # 10 places, 2 flagged: the two 9s are the two highest and tie with each other
     score = [9, 9, 3, 2, 1, 1, 0, 0, 0, 0]
     assert top_share_flags(score, 0.2).tolist()[:3] == [True, True, False]
-    # the second and third highest tie across the cutoff: both are flagged, 3 places
+    # the second and third highest tie across the cutoff: both are left out, 1 place
     flags = top_share_flags([9, 8, 8, 2, 1, 1, 0, 0, 0, 0], 0.2)
-    assert flags.tolist() == [True, True, True] + [False] * 7
-    # three places tie for the last flag (as the three places of 2026 at the cutoff of 29)
-    assert top_share_flags([5, 4, 3, 3, 3, 0, 0, 0, 0, 0], 0.3).sum() == 5
+    assert flags.tolist() == [True] + [False] * 9
+    # three places tie for the last flags (as the three places of 2026 at the cutoff of 29)
+    assert top_share_flags([5, 4, 3, 3, 3, 0, 0, 0, 0, 0], 0.3).sum() == 2
     with pytest.raises(ValueError, match="no score"):
         top_share_flags([1.0, np.nan] + [0.0] * 8, 0.2)
 
@@ -144,15 +145,22 @@ def test_counts_per_year_and_pooled_with_the_share_the_models_disagree_on():
     assert get("All years", "Mechanistic only")["Places"].item() == 2
 
 
-def test_percentiles_are_ranks_among_the_places_of_the_same_year_with_ties_averaged():
+def test_percentiles_are_the_scale_of_figure_4a_among_the_places_of_the_same_year_with_ties_averaged():
     out = add_percentiles(places(), ["fraction_white"])[
         "fraction_white percentile"
     ].to_list()
-    # 2024: values 0.1 .. 0.5 -> ranks 1..5 of 5 -> 20, 40, 60, 80, 100
-    assert out[:5] == pytest.approx([20, 40, 60, 80, 100])
-    # 2025: 0.5, 0.5, 0.6, 0.7 and a missing value: ranks 1.5, 1.5, 3, 4 of the 4 with values
-    assert out[5:9] == pytest.approx([37.5, 37.5, 75, 100])
+    # 2024: values 0.1 .. 0.5 -> ranks 1..5 -> (rank - 1) / 4 of 100: 0, 25, 50, 75, 100
+    assert out[:5] == pytest.approx([0, 25, 50, 75, 100])
+    # 2025: 0.5, 0.5, 0.6, 0.7 and a missing value: ranks 1.5, 1.5, 3, 4 of the 4 with
+    # values -> (rank - 1) / 3 of 100
+    assert out[5:9] == pytest.approx([100 / 6, 100 / 6, 200 / 3, 100])
     assert out[9] is None
+    # the same numbers as the percentile of Figure 4a (outbreak_size.ranking)
+    from outbreak_size.ranking import percentile_of_scores
+
+    assert out[5:9] == pytest.approx(
+        percentile_of_scores([0.5, 0.5, 0.6, 0.7])
+    )
 
 
 def test_group_percentiles_give_the_quartiles_of_the_places_with_a_value():
@@ -353,18 +361,20 @@ def test_the_file_holds_percentiles_and_covariates_and_no_model_score():
         f"{PRIOR_CASES_SCORE} percentile",
     ]
     first = kept.row(0, named=True)  # place 0
-    # the score percentile is among the 10 places with a case of the year (9.0 is
-    # the highest), the covariate percentile among all 11 places (value 0.0 is
-    # the lowest)
+    # every percentile is among all 11 places of the year, (rank - 1) / 10 of 100: the
+    # highest statistical score (9.0), the mechanistic score 1.0 (rank 3 of 11), the
+    # smallest population (rank 1), the prior cases of 5 (rank 10: the nine places
+    # with none tie below it and place 10, with 7, is above)
     assert first[f"{STATISTICAL_SCORE} percentile"] == pytest.approx(100.0)
-    assert first[f"{MECHANISTIC_SCORE} percentile"] == pytest.approx(20.0)
-    # the smallest population of the 10 places with a case (rank 1 of 10); the
-    # most prior cases of them (place 10, with 7, has no case this year, so it
-    # is not ranked)
-    assert first[f"{POPULATION_SCORE} percentile"] == pytest.approx(10.0)
-    assert first[f"{PRIOR_CASES_SCORE} percentile"] == pytest.approx(100.0)
+    assert first[f"{MECHANISTIC_SCORE} percentile"] == pytest.approx(
+        100 * 2 / 10
+    )
+    assert first[f"{POPULATION_SCORE} percentile"] == pytest.approx(0.0)
+    assert first[f"{PRIOR_CASES_SCORE} percentile"] == pytest.approx(
+        100 * 9 / 10
+    )
     assert first["estimated_mmr_cov"] == 0.0
-    assert first["estimated_mmr_cov percentile"] == pytest.approx(100 / 11)
+    assert first["estimated_mmr_cov percentile"] == pytest.approx(0.0)
 
 
 # --- the cases found -------------------------------------------------------------
@@ -391,6 +401,14 @@ def test_the_cases_found_are_the_share_of_the_cases_in_the_highest_places():
     assert found == pytest.approx(
         [0.0, 100 / 210 * 100, 150 / 210 * 100, 180 / 210 * 100]
     )
+
+
+def test_the_cases_found_leave_out_a_tie_at_the_cutoff():
+    # cases 6, 0, 3 at the percentiles 50, 50, 100: the top 34% are 2 places, the
+    # tie group does not fit in them and is left out: 3 of the 9 cases
+    places = one_year([6, 0, 3], [50, 50, 100])
+    found = cases_found(places, PERCENTILE, [0.34])
+    assert found == pytest.approx([100 * 3 / 9])
 
 
 def test_the_cases_found_at_the_flag_share_are_the_cases_of_the_flagged_places():
@@ -446,54 +464,87 @@ def test_the_mean_of_the_cases_found_gives_every_year_with_places_the_same_weigh
     assert places == {2022: 5, 2024: 2}  # a year without a place is not there
 
 
-def test_the_baselines_are_ranked_among_the_places_with_a_case_and_flag_nothing():
-    kept = discordance_places(
-        discordance_input(),
-        2022,
-        share=0.2,
-        level=10,
-        outcome="cases_outbreak",
-    )
-    # the groups are those of the two models, whatever the baselines say
-    assert kept["fips"].to_list() == [
-        "00000",
-        "00005",
-        "00001",
-        "00004",
-        "00007",
-    ]
-    assert kept["group"].to_list() == [
-        "Statistical only",
-        "Mechanistic only",
-        "Statistical only",
-        "Mechanistic only",
-        "Neither",
-    ]
-    # population ranks the 10 places with a case 10, 20, ..., 100 (place i has
-    # the rank i + 1); the places 5 and 7 are above the 50th percentile
+def test_the_concentration_places_are_those_with_a_case_ranked_among_themselves():
+    places = concentration_places(discordance_input(), 2022)
+    # place 10 has no case in 2022 and the places of 2021 are left out
+    assert places.height == 10
+    assert set(places["year"]) == {2022}
     population = f"{POPULATION_SCORE} percentile"
-    assert dict(zip(kept["fips"], kept[population])) == pytest.approx(
-        {
-            "00000": 10.0,
-            "00001": 20.0,
-            "00004": 50.0,
-            "00005": 60.0,
-            "00007": 80.0,
-        }
-    )
-    # the cases found by population in its highest 50% of the places with a
-    # case: places 5 and 7 (30 + 10 cases) of the 113 cases of the 10+ places
-    found = cases_found(kept, population, [0.2, 0.5], "cases_outbreak")
-    assert found == pytest.approx([0.0, 100 * 40 / 113])
-    # prior cases: the 9 places with none tie at the average rank, 5 of 10
-    # places below place 0's: percentile 50, and place 0 is the highest
     prior = f"{PRIOR_CASES_SCORE} percentile"
-    assert dict(zip(kept["fips"], kept[prior])) == pytest.approx(
-        {
-            "00000": 100.0,
-            "00001": 50.0,
-            "00004": 50.0,
-            "00005": 50.0,
-            "00007": 50.0,
-        }
+    assert places.columns == [
+        "year",
+        "fips",
+        "cases_outbreak",
+        f"{STATISTICAL_SCORE} percentile",
+        f"{MECHANISTIC_SCORE} percentile",
+        population,
+        prior,
+    ]
+    # population ranks the 10 places with a case 10, 20, ..., 100 (place i has the
+    # rank i + 1, percentile (rank - 1) / 9 of 100); the prior cases: the 9 places with
+    # none tie at the average rank 5 (percentile 100 * 4 / 9) and place 0, with 5, is
+    # the highest
+    by_place = {row["fips"]: row for row in places.iter_rows(named=True)}
+    assert by_place["00005"][population] == pytest.approx(100 * 5 / 9)
+    assert by_place["00000"][prior] == pytest.approx(100.0)
+    assert by_place["00007"][prior] == pytest.approx(100 * 4 / 9)
+    assert by_place["00000"][
+        f"{STATISTICAL_SCORE} percentile"
+    ] == pytest.approx(100.0)
+    assert by_place["00000"][
+        f"{MECHANISTIC_SCORE} percentile"
+    ] == pytest.approx(100 * 1 / 9)
+    # the share of ALL the 133 outbreak cases of the places with a case that are
+    # in the highest 20% / 50% by population: places 8, 9 (3 cases) and 5 to 9
+    # (30 + 6 + 10 + 2 + 1 = 49 cases)
+    found = cases_found(places, population, [0.2, 0.5])
+    assert found == pytest.approx([100 * 3 / 133, 100 * 49 / 133])
+
+
+def test_the_risk_classes_are_counts_of_places_and_the_top_class_is_the_flagged_set():
+    from outbreak_size.flag_discordance import risk_classes
+    from outbreak_size.ranking import top_share_count
+
+    n = 3137
+    score = np.random.default_rng(0).normal(size=n)
+    classes = risk_classes(score)
+    sizes = np.bincount(classes, minlength=5)  # the lowest 20% first
+    edges = [top_share_count(share, n) for share in (0.2, 0.4, 0.6, 0.8)]
+    # the highest 20% are ceil(0.2 n) places, the next class the places up to ceil(0.4 n)...
+    assert sizes.tolist() == [
+        n - edges[3],
+        edges[3] - edges[2],
+        edges[2] - edges[1],
+        edges[1] - edges[0],
+        edges[0],
+    ]
+    assert sizes.tolist() == [627, 627, 628, 627, 628]
+    assert (classes == 4).tolist() == top_share_flags(score, 0.2).tolist()
+    # a higher score is never in a lower class
+    order = np.argsort(score)
+    assert (np.diff(classes[order]) >= 0).all()
+
+
+def test_a_tie_across_a_class_boundary_falls_in_the_lower_class():
+    from outbreak_size.flag_discordance import risk_classes
+
+    # ten places: the highest 20% are 2, but the second and third tie (8, 8): both left out
+    # of the top class, as the flags leave them out; the top 40% (4 places) hold them
+    score = [9.0, 8.0, 8.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0]
+    assert risk_classes(score).tolist() == [4, 3, 3, 3, 2, 2, 1, 1, 0, 0]
+
+
+def test_a_place_with_only_imported_cases_is_one_of_the_concentration_places():
+    # place 8 had 2 cases in 2022, all imported: it had a case (an introduction) but no outbreak
+    # case, and it is ranked with the others (with 0 outbreak cases), as the places of the
+    # outbreak condition of the scoring tables are those with a case of any kind
+    places = discordance_input().with_columns(
+        cases_outbreak=pl.when(
+            (pl.col("year") == 2022) & (pl.col("fips") == "00008")
+        )
+        .then(pl.lit(0, dtype=pl.Int64))
+        .otherwise(pl.col("cases_outbreak"))
     )
+    kept = concentration_places(places, 2022)
+    assert kept.height == 10
+    assert "00008" in kept["fips"].to_list()

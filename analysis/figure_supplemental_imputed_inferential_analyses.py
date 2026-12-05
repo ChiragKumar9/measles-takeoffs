@@ -263,7 +263,7 @@ def plot_coverage_distribution(
     )
 
     # boxplot and swarmplot of coverage distributions
-    # SWAPPED: Now plotting horizontally with bigger outbreaks higher up
+    # horizontal layout, with bigger outbreaks higher up
     offset = 0.2
 
     # Reverse the order so bigger outbreaks are higher up (at higher y values)
@@ -387,7 +387,7 @@ def plot_coverage_distribution(
         )
         bar_position = x_max + 2
 
-        # Draw the significance bar (now vertical)
+        # Draw the significance bar (vertical)
         ax.plot(
             [
                 bar_position - 0.5,
@@ -601,26 +601,39 @@ def plot_car_effect_correlation_simple(samples, fig, ax):
 
 
 # the kinds of county-year of panel a (the first is the solid stack): the values
-# that were observed, those with the exemptions imputed and those with the MMR
-# coverage imputed (the imputation_source of the imputed data set)
-SHARE_KINDS = ["Observed", "Exemptions imputed", "MMR coverage imputed"]
+# that were observed, those with only the exemptions (nonmedical and/or medical)
+# imputed, only the MMR coverage imputed, or both (from the imputation_source of
+# the imputed data set, e.g. "mmr:state_cdc; nonmed:year-2")
+SHARE_KINDS = [
+    "Observed",
+    "Exemptions imputed",
+    "MMR coverage imputed",
+    "MMR coverage and exemptions imputed",
+]
 SHARE_HATCH = {
     SHARE_KINDS[0]: None,
     SHARE_KINDS[1]: "..",
     SHARE_KINDS[2]: "///",
+    SHARE_KINDS[3]: "///..",
 }
 
 
 def data_share_rows(df):
     """Every county-year of the imputed data set with its period and its kind
     (panel a)."""
+    source = pl.col("imputation_source")
+    # "(^|; )" anchors the field name, so "med:" does not match inside "nonmed:"
+    mmr = source.str.contains("(^|; )mmr:")
+    exemptions = source.str.contains("(^|; )(nonmed|med):")
     return df.with_columns(
         period=pl.when(pl.col("year") >= 2021)
         .then(pl.lit(PERIODS[1]))
         .otherwise(pl.lit(PERIODS[0])),
-        kind=pl.when(pl.col("imputation_source").is_null())
+        kind=pl.when(source.is_null())
         .then(pl.lit(SHARE_KINDS[0]))
-        .when(pl.col("imputation_source").str.contains("mmr:"))
+        .when(mmr & exemptions)
+        .then(pl.lit(SHARE_KINDS[3]))
+        .when(mmr)
         .then(pl.lit(SHARE_KINDS[2]))
         .otherwise(pl.lit(SHARE_KINDS[1])),
     )
@@ -697,6 +710,7 @@ if __name__ == "__main__":
         data_share_rows(df_imputed),
         SHARE_KINDS,
         SHARE_HATCH,
+        ncol=2,
     )
 
     # Panel b: Coverage distribution violin plot

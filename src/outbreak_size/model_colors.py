@@ -4,8 +4,7 @@ two models (statistical blue, mechanistic orange, the pair of
 figure_r01_validation_comparison.py; grey for the ranking by vaccine coverage
 alone) and the two periods of the data (2011-2020 green, 2021-2025 purple). Under
 simulated colour-vision deficiency the pair of models stays far apart (CIELAB
-distance 116 for deuteranopia and 97 for protanopia, against 24 and 10 for the
-green and red the figures used before).
+distance 116 for deuteranopia and 97 for protanopia).
 """
 
 STATISTICAL_COLOR = "#2a78d6"

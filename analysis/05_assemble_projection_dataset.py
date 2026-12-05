@@ -154,8 +154,9 @@ if __name__ == "__main__":
     )
 
     future_years = projections["year"].unique().sort().to_list()
-    # the scenarios are for the outbreak years after the base year: a file
-    # of an earlier run (2026-2030) would be projected from the wrong base
+    # the scenarios must cover the years from the base year to 2030: a file
+    # with other years (for example 2026-2030 when the base year is 2027)
+    # would be projected from the wrong base
     assert future_years == list(range(base_year, 2031)), (
         f"vaccine_coverage_projections_all_scenarios.csv has the years "
         f"{future_years}, not {base_year}-2030: rerun the burden overview"

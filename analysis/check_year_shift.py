@@ -6,9 +6,8 @@ Each check prints PASS, FAIL or SKIP. A check is skipped when an input is
 missing and when a file it reads is older than the file it is built from (for
 example a projection dataset written before the analysis dataset: rerun the
 script that writes it). The exit status is 1 if any check FAILs. Only
-invariants within one run are checked: a difference
-from the files of an earlier run (the region corrections move the 2024 and
-2025 rows; SC 2025 is 210 cases) is expected and not checked here.
+invariants within one run are checked; no comparison with the files of other
+runs is made.
 
 Run it as `uv run analysis/check_year_shift.py`.
 """
@@ -358,7 +357,7 @@ for path in sorted(
             f"projection_dataset_{match['scenario']}_{match['year']}.csv",
         )
         label = os.path.basename(path)
-    # the files of 2026 scenarios are of an earlier run (listed below)
+    # the 2026 scenario files are not read (listed as stale below)
     if int(match["year"] or FIRST_PROJECTION_YEAR) < FIRST_PROJECTION_YEAR:
         continue
     if (
@@ -403,7 +402,7 @@ stale = sorted(
 )
 stale = [p for p in stale if not p.endswith("projection_dataset_2026.csv")]
 if stale:
-    print("INFO  files of 2026 scenarios of an earlier run (stale, not read):")
+    print("INFO  2026 scenario files in outputs/ (not read by the pipeline):")
     for path in stale:
         print(f"        {path}")
 scenario_pattern = re.compile(
@@ -440,7 +439,7 @@ for scenario in scenarios:
         f"missing {missing}",
     )
 
-# 5. places: in each projection dataset a county has one geoid and a geoid one
+# 10. places: in each projection dataset a county has one geoid and a geoid one
 # county, and the geoid is the analysis dataset's (the models number their
 # spatial units by geoid and their adjacency matrix by fips; the year files
 # label some counties with a region's name, "Panhandle" for Sheridan, Nebraska)

@@ -8,48 +8,10 @@ from outbreak_size.importation import (
     STATES_WITHOUT_2025_IMPORTS,
     calculate_yearly_import_probability,
     distribute_state_level_risk_to_county,
-    draw_imports,
     future_importation_draws,
     pre_year_for_validation_year,
     probability_at_least_one_import,
-    total_case_draws,
 )
-
-
-def test_total_cases_are_imports_plus_outbreak_only_when_there_is_an_import():
-    outbreak = np.array([[5.0, 7.0], [3.0, 4.0]])
-    imports = np.array([[0, 2], [1, 0]])
-    # draw (0, 0): no import, so no cases; draw (0, 1): 2 imports + 7;
-    # draw (1, 0): 1 import + 3; draw (1, 1): no import, so no cases
-    expected = np.array([[0.0, 9.0], [4.0, 0.0]])
-    np.testing.assert_array_equal(
-        total_case_draws(outbreak, imports), expected
-    )
-
-
-def test_draws_of_imports_have_the_expected_mean_and_chance_of_none():
-    rate = 0.5
-    imports = draw_imports(
-        np.full((200_000, 1), rate), np.random.default_rng(1)
-    )
-    assert imports.dtype == np.int32
-    assert imports.mean() == pytest.approx(rate, rel=0.02)
-    # the probability of no import is exp(-rate)
-    assert (imports == 0).mean() == pytest.approx(np.exp(-rate), abs=0.005)
-
-
-def test_total_cases_have_mean_rate_plus_chance_of_an_import_times_outbreak():
-    # by hand: expected imports 0.5 and an outbreak of 10 cases give
-    # 0.5 + (1 - exp(-0.5)) * 10 = 4.4347
-    rate, outbreak_size = 0.5, 10.0
-    imports = draw_imports(
-        np.full((400_000, 1), rate), np.random.default_rng(2)
-    )
-    total = total_case_draws(np.full((400_000, 1), outbreak_size), imports)
-    by_hand = rate + (1 - np.exp(-rate)) * outbreak_size
-    assert total.mean() == pytest.approx(by_hand, rel=0.01)
-    # no cases in the draws without an import
-    assert (total == 0).mean() == pytest.approx(np.exp(-rate), abs=0.005)
 
 
 @pytest.mark.parametrize(
@@ -422,11 +384,8 @@ def test_shares_that_do_not_add_up_to_the_state_are_refused():
 
 
 def test_the_expected_cases_are_the_average_of_the_simulated_cases():
-    from outbreak_size.importation import (
-        draw_imports,
-        expected_case_draws,
-        total_case_draws,
-    )
+    from outbreak_size.future_seeding import draw_seeding, world_cases
+    from outbreak_size.importation import expected_case_draws
 
     rate = np.array([[0.05, 0.4, 1.5, 6.0]])
     size = np.array([[40.0, 5.0, 12.0, 3.0]])
@@ -443,8 +402,14 @@ def test_the_expected_cases_are_the_average_of_the_simulated_cases():
     )
     # and the mean of many simulated counties of the same draw
     n = 400_000
-    imports = draw_imports(np.tile(rate, (n, 1)), np.random.default_rng(0))
-    simulated = total_case_draws(np.tile(size, (n, 1)), imports).mean(axis=0)
+    seeded, imports = draw_seeding(
+        np.tile(probability, (n, 1)),
+        np.tile(rate, (n, 1)),
+        np.random.default_rng(0),
+    )
+    simulated = world_cases(np.tile(size, (n, 1)), seeded, imports)[1].mean(
+        axis=0
+    )
     assert simulated == pytest.approx(expected, rel=0.03)
 
 

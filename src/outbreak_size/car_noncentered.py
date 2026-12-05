@@ -70,3 +70,61 @@ class CARNonCentered(Reparam):
             dist.Normal(jnp.zeros(self.num_units), 1.0).to_event(1),  # type: ignore
         )
         return None, fn.loc + self.transform(white_noise, fn.correlation)
+
+
+def use_saved_spatial_field(posterior_samples):
+    """
+    The posterior draws of a non-centred fit, to predict with a model built
+    centred (`non_centered_car=False`): the white noise sites are dropped, so
+    numpyro's Predictive takes the field that was fitted ("raw_spatial_effect",
+    stored with the draws) instead of computing it again from the white noise.
+
+    The white noise belongs to the eigenvectors of the adjacency matrix of the
+    process that made the fit. np.linalg.eigh gives eigenvectors with other
+    signs, and other bases for repeated eigenvalues, under another number of
+    BLAS threads, so a model built in a new process that turns the saved white
+    noise into a field gets another field than the fitted one. Draws without
+    white noise (a centred fit) are returned as they are. A non-centred fit
+    whose field is not stored under the name of its white noise is refused.
+
+    The saved field has one entry per unit, in the order of the fit's units: the
+    model that predicts from it must have the same units in the same order
+    (`require_fit_units`).
+    """
+    white_noise = [
+        k
+        for k in posterior_samples
+        if k.endswith("raw_spatial_effect_decentered")
+    ]
+    for key in white_noise:
+        field = key.removesuffix("_decentered")
+        # a per-year field keeps the prefix of its year once, its white noise twice
+        if not any(
+            k == field or k.endswith("/" + field.rsplit("/", 1)[-1])
+            for k in posterior_samples
+            if k not in white_noise
+        ):
+            raise ValueError(
+                f"the draws have the white noise {key!r} of the CAR field but "
+                "not the field itself: fit again"
+            )
+    return {k: v for k, v in posterior_samples.items() if k not in white_noise}
+
+
+def require_fit_units(units, fit_units, label):
+    """
+    The units (counties, in the order of their first row) of the rows to
+    predict must be those of the fit, in the same order, because the saved
+    spatial field is matched to the units by position.
+    """
+    units, fit_units = list(units), list(fit_units)
+    if units != fit_units:
+        first = next(
+            (i for i, (a, b) in enumerate(zip(units, fit_units)) if a != b),
+            min(len(units), len(fit_units)),
+        )
+        raise ValueError(
+            f"{label}: the counties are not those of the fit in the same order "
+            f"({len(units)} against {len(fit_units)}, first difference at "
+            f"position {first}): the saved spatial field would go to the wrong counties"
+        )

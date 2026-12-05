@@ -21,9 +21,9 @@ outbreaks, only county-level noise).
 usage: uv run analysis/check_msr_regression_calibration.py
        [--simulations N] [--permutations N] [--workers N] [--models 1,2]
 --models takes the numbers of the models in the supplemental table, from 1
-(default: all of them). The old SD x period table of eleven models took about
-an hour with the defaults; 200 simulations give a standard error of about 1.5
-points at the 0.05 level.
+(default: all of them). Run time grows with the number of models and
+simulations; 200 simulations give a standard error of about 1.5 points at the
+0.05 level.
 """
 
 import argparse

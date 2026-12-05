@@ -17,6 +17,13 @@ outbreak county-year counts once, and the period is 2011-2020 or 2021-2025.
   table has a row for each period and one for all years; the by-state table
   has a row for each state in each period (and in all years), each with an
   "All" row for all states.
+- data_missingness: one row per state (and a last row for all states) with, for
+  each period, the percent of its county-years and the percent of its cases
+  that have vaccine data in analysis_dataset.csv, and the percent that have it
+  once the missing data are imputed (analysis_dataset_imputed.csv). The cases
+  are the cases of the case data (imports included), and a county-year counts
+  once, as above. Each cell is the percent with its counts, "62.5% (20/32)",
+  to paste into a document; a state with no county-year in a period has "-".
 
 Reads data/raw_merged_outbreaks_vaccinations.csv, data/analysis_dataset.csv and
 data/analysis_dataset_imputed.csv (written by 00_explore_data.py and
@@ -26,6 +33,8 @@ data/analysis_dataset_imputed.csv (written by 00_explore_data.py and
 import os
 
 import polars as pl
+
+from outbreak_size.console import report_table
 
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 data_dir = os.path.join(repo, "data")
@@ -104,7 +113,13 @@ county_years = county_years.with_columns(
 def write(table, name):
     path = os.path.join(fig_dir, f"table_supplemental_{name}.csv")
     table.write_csv(path)
-    print(f"wrote {path} {table.shape}")
+    report_table(
+        table,
+        path,
+        f"Vaccine data sources and missingness: {name.replace('_', ' ')}",
+        "One of the supplemental tables on where the county vaccination data come from and how complete they are (see the script docstring).",
+        max_rows=25,
+    )
 
 
 # one row per source, county-years and places for each period
@@ -232,3 +247,79 @@ def missingness_by_state():
 
 write(missingness_by_year(), "vaccine_data_missingness_by_year")
 write(missingness_by_state(), "vaccine_data_missingness_by_state")
+
+
+def data_missingness():
+    """
+    One row per state, then a row for all the states ("All states (US)"): for
+    each period, the county-years and the cases whose county-year is in
+    analysis_dataset.csv (observed) and those that are in
+    analysis_dataset_imputed.csv (observed or imputed), each cell as a percent
+    with its counts, "62.5% (20/32)", to paste into a document. A "-" is a
+    state with no county-year in the period.
+    """
+    rows = county_years.with_columns(
+        observed=(pl.col("status") == "observed"),
+        available=(pl.col("status") != "dropped"),
+    )
+    counts = [
+        pl.len().alias("county_years"),
+        pl.col("observed").sum().alias("county_years_observed"),
+        pl.col("available").sum().alias("county_years_available"),
+        pl.col("cases").sum().alias("cases"),
+        (pl.col("cases") * pl.col("observed")).sum().alias("cases_observed"),
+        (pl.col("cases") * pl.col("available")).sum().alias("cases_available"),
+    ]
+    # (column label, numerator, denominator)
+    cells = [
+        (
+            "county-years in analysis dataset",
+            "county_years_observed",
+            "county_years",
+        ),
+        ("cases in analysis dataset", "cases_observed", "cases"),
+        (
+            "county-years after imputation",
+            "county_years_available",
+            "county_years",
+        ),
+        ("cases after imputation", "cases_available", "cases"),
+    ]
+
+    def cell(n, total):
+        # the percent to one decimal, halves rounded up, from the integers
+        tenths = (2000 * n + total) // (2 * total)
+        return f"{tenths / 10:.1f}% ({n:,}/{total:,})"
+
+    all_states = "All states (US)"
+    by_period = {}
+    for period in PERIODS:
+        frame = rows.filter(pl.col("period") == period)
+        states = {
+            r["state"]: r
+            for r in frame.group_by("state").agg(counts).iter_rows(named=True)
+        }
+        states[all_states] = frame.select(counts).row(0, named=True)
+        by_period[period] = states
+    names = sorted(
+        {s for states in by_period.values() for s in states} - {all_states}
+    )
+    table = []
+    for state in [*names, all_states]:
+        row = {"State": state}
+        for period in PERIODS:
+            counts_of_state = by_period[period].get(state)
+            for label, numerator, denominator in cells:
+                row[f"{period}: {label}, % (n/N)"] = (
+                    "-"
+                    if counts_of_state is None
+                    else cell(
+                        counts_of_state[numerator],
+                        counts_of_state[denominator],
+                    )
+                )
+        table.append(row)
+    return pl.DataFrame(table)
+
+
+write(data_missingness(), "data_missingness")

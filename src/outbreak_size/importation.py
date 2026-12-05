@@ -75,13 +75,14 @@ def future_importation_draws(import_df, future_base):
             raise ValueError(
                 f"some counties of the projections have no {column}"
             )
-    return tuple(
+    probability, counts = (
         np.vstack(joined[column].to_numpy()).T  # type: ignore
         for column in (
             "importation_probability_samples",
             "expected_importations_samples",
         )
     )
+    return probability, counts
 
 
 def load_future_importation_draws(output_dir):
@@ -134,41 +135,17 @@ def probability_at_least_one_import(county_alpha, beta, share):
     return 1 - (beta / (beta + share)) ** (county_alpha / share)
 
 
-def draw_imports(expected_imports, rng):
-    """
-    Number of imported cases of each county in each draw: Poisson with the
-    county's expected imports. The probability of at least one import is then
-    1 - exp(-expected imports), the importation probability the importation
-    model reports.
-
-    expected_imports: [n_draws, n_locations]; rng: a numpy Generator.
-    """
-    return rng.poisson(expected_imports).astype(np.int32)
-
-
-def total_case_draws(outbreak_size_draws, import_draws):
-    """
-    Draws of all the cases of each county in a year: the imported cases plus,
-    in a draw with at least one imported case, the outbreak that follows them.
-    A draw with no import has no cases.
-
-    outbreak_size_draws: the outbreak size if there is one; import_draws: the
-    imported cases (see draw_imports); both [n_draws, n_locations].
-    """
-    return np.where(import_draws >= 1, import_draws + outbreak_size_draws, 0)
-
-
 def expected_case_draws(
     outbreak_size_draws, import_probability, expected_imports
 ):
     """
     The expected cases of each county in each draw: the outbreak size times
-    the probability of at least one import, plus the expected imports. It is
-    the average of total_case_draws over the imports drawn from the expected
-    imports of the draw (n imports are n cases, plus the outbreak when n >= 1:
-    n has the mean `expected_imports` and is at least 1 with probability
-    `import_probability`). The mean over the draws is the risk score and the
-    forecast of a county, without the noise that drawing the imports adds.
+    the probability that the county is seeded, plus the expected imports. It is
+    the average of the cases of the simulated worlds
+    (future_seeding.world_cases: a seeded county has its outbreak size, and
+    the imports are Poisson with the expected imports). The mean over the
+    draws is the risk score and the forecast of a county, without the noise
+    that drawing the worlds adds.
 
     All three are [n_draws, n_locations] (the probability and the expected
     imports of the same draw).
@@ -193,9 +170,8 @@ def calculate_yearly_import_probability(
     with no imports.
     """
     df = df.with_columns(observed=pl.lit(True))
-    # we now observe all states because we have cdc importations data
-    # but we still want to flag them as unobserved because we did not observe
-    # an import in those states
+    # every state has CDC import data, but a state with no imports is flagged
+    # as unobserved (no import was observed there)
     df = df.with_columns(
         observed=pl.when(pl.col("imported") == 0)
         .then(pl.lit(False))

@@ -5,14 +5,22 @@ import numpy as np
 import polars as pl
 import pytest
 
-from outbreak_size.county_scores import CONDITIONS, outcome_scores
+from outbreak_size.county_scores import (
+    CONDITIONS,
+    DISTRIBUTION_COLUMNS,
+    outcome_scores,
+)
 from outbreak_size.summary_scores import (
+    PLAIN,
     YearPlaces,
     check_means,
     column_level,
     expected_from_yearly,
     is_outcome_column,
     level_is_scored,
+    only_kind,
+    resample_kind,
+    score_columns,
     stratified_multiplicity,
     summarize,
     summary_table,
@@ -481,3 +489,43 @@ def test_a_single_year_summary_has_the_yearly_scores_and_an_interval():
     assert not other["AUROC, 10+ (%), lower"].equals(
         table["AUROC, 10+ (%), lower"]
     )
+
+
+def test_a_row_of_one_kind_has_only_its_columns_with_the_same_values():
+    # a model with draws: the forecast and distribution scores are there
+    rng = np.random.default_rng(1)
+    base = places([0, 0, 0, 1, 3, 7, 12, 0, 25, 0])
+    year = YearPlaces(
+        truth=base.truth,
+        score=base.score,
+        cluster=base.cluster,
+        windows=base.windows,
+        forecast=rng.uniform(0, 10, 10),
+        distribution={c: rng.uniform(0, 5, 10) for c in DISTRIBUTION_COLUMNS},
+    )
+    full = year.row("m", 2021, CASES)
+    columns = score_columns(full)
+    seen = set()
+    for kind in (PLAIN, 1, 3, 5, 10, 20):
+        row = year.row("m", 2021, CASES, only_kind(kind))
+        got = score_columns(row)
+        expected = [
+            c for c in columns if resample_kind(column_level(c)) == kind
+        ]
+        assert got == expected, kind
+        for c in got:
+            assert row[c] == pytest.approx(full[c], nan_ok=True), c
+        seen.update(got)
+    # every score belongs to exactly one kind
+    assert seen == set(columns)
+
+
+def test_models_outside_bootstrap_models_have_their_scores_and_no_interval():
+    from outbreak_size.summary_scores import summarize_task
+
+    task = ("m", CASES, 0, YEARS, {"both": [2021, 2022]}, 5, 3)
+    (_, _), full = summarize_task(task)
+    (_, _), none = summarize_task((*task, ()))
+    for column, (value, lower, upper) in none["both"].items():
+        assert value == pytest.approx(full["both"][column][0], nan_ok=True)
+        assert np.isnan(lower) and np.isnan(upper), column

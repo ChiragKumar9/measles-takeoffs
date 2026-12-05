@@ -11,8 +11,12 @@ from jax.random import PRNGKey
 from numpyro.handlers import reparam, seed, trace
 from numpyro.infer import MCMC, NUTS, Predictive
 
-from outbreak_size import poisson, random_walk
-from outbreak_size.car_noncentered import CARNonCentered
+from outbreak_size import car_noncentered, poisson, random_walk
+from outbreak_size.car_noncentered import (
+    CARNonCentered,
+    require_fit_units,
+    use_saved_spatial_field,
+)
 
 
 def grid(side):
@@ -133,7 +137,7 @@ def build_outbreak_model(non_centered_car, years=None, side=4, repeats=3):
     )
 
 
-def test_the_option_samples_white_noise_and_stores_the_field_as_before():
+def test_the_option_samples_white_noise_and_derives_the_field_from_it():
     model = build_outbreak_model(True)
     traced = trace(seed(model.fit, 3)).get_trace(jnp.ones(48))
     assert traced["raw_spatial_effect_decentered"]["type"] == "sample"
@@ -148,7 +152,7 @@ def test_the_option_samples_white_noise_and_stores_the_field_as_before():
     )
 
 
-def test_without_the_option_the_model_is_unchanged():
+def test_without_the_option_the_field_is_sampled_directly():
     traced = trace(seed(build_outbreak_model(False).fit, 3)).get_trace(
         jnp.ones(48)
     )
@@ -273,3 +277,70 @@ def test_both_forms_give_the_same_posterior_and_predictions_follow_the_draws():
     assert np.asarray(predicted) == pytest.approx(
         np.asarray(non_centred["mu"]), rel=1e-6
     )
+
+
+def test_predicting_from_the_saved_field_does_not_use_the_eigenvectors(
+    monkeypatch,
+):
+    # the draws of a non-centred model (white noise, the field and the mean
+    # mu of the fitted rows), as a fit stores them
+    fitted = Predictive(build_outbreak_model(True).fit, num_samples=3)(
+        PRNGKey(0), jnp.ones(48)
+    )
+    draws = {k: v for k, v in fitted.items() if k != "cases"}
+    # a new process (another number of BLAS threads) gets eigenvectors with
+    # other signs
+    real_eigh = np.linalg.eigh
+
+    def eigh_with_other_signs(matrix):
+        values, vectors = real_eigh(matrix)
+        return values, -vectors
+
+    monkeypatch.setattr(
+        car_noncentered.np.linalg, "eigh", eigh_with_other_signs
+    )
+    without_white_noise = {k: v for k, v in draws.items() if k != "mu"}
+    # the white noise of the fit through the new eigenvectors: another field
+    redrawn = Predictive(build_outbreak_model(True).fit, without_white_noise)(
+        PRNGKey(1), jnp.ones(48)
+    )
+    assert not np.asarray(redrawn["mu"]) == pytest.approx(
+        np.asarray(draws["mu"]), rel=1e-3
+    )
+    # a model built centred from draws without the white noise: the fitted field
+    kept = use_saved_spatial_field(without_white_noise)
+    assert "raw_spatial_effect_decentered" not in kept
+    assert "raw_spatial_effect" in kept
+    predicted = Predictive(build_outbreak_model(False).fit, kept)(
+        PRNGKey(1), jnp.ones(48)
+    )
+    assert np.asarray(predicted["mu"]) == pytest.approx(
+        np.asarray(draws["mu"]), rel=1e-5
+    )
+
+
+def test_draws_without_white_noise_are_unchanged_and_a_missing_field_is_refused():
+    centred = {"raw_spatial_effect": np.zeros(3), "iv_global": np.ones(3)}
+    assert use_saved_spatial_field(centred) == centred
+    with pytest.raises(ValueError, match="fit again"):
+        use_saved_spatial_field({"raw_spatial_effect_decentered": np.zeros(3)})
+
+
+def test_a_white_noise_site_needs_its_own_field():
+    with pytest.raises(ValueError, match="fit again"):
+        use_saved_spatial_field(
+            {
+                "raw_spatial_effect_decentered": np.zeros(3),
+                "other_raw_spatial_effect": np.zeros(
+                    3
+                ),  # another field's name
+            }
+        )
+
+
+def test_the_units_to_predict_must_be_those_of_the_fit_in_the_same_order():
+    require_fit_units(["a", "b", "c"], ["a", "b", "c"], "ok")
+    with pytest.raises(ValueError, match="first difference at position 1"):
+        require_fit_units(["a", "c", "b"], ["a", "b", "c"], "swapped")
+    with pytest.raises(ValueError, match="3 against 2"):
+        require_fit_units(["a", "b", "c"], ["a", "b"], "longer")

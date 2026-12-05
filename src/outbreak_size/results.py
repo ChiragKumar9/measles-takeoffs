@@ -112,14 +112,19 @@ def join_importation(
 
 
 def county_results(
-    df: pl.DataFrame, projections, percentile_method: str = "average"
+    df: pl.DataFrame,
+    projections,
+    probability,
+    counts,
+    percentile_method: str = "average",
 ) -> pl.DataFrame:
     """
-    The unconditioned case counts of the counties of `df` (which has the
-    importation samples, see `join_importation`): for every posterior draw the
-    importation probability times the projected outbreak cases (`projections`,
-    one column per county, clipped at the county's population) plus the
-    expected importations.
+    The unconditioned case counts of the counties of `df`: for every posterior
+    draw the probability that the county is seeded (`probability`, the seeding
+    of the year, outbreak_size.future_seeding) times the projected outbreak
+    cases (`projections`, one column per county, clipped at the county's
+    population) plus the expected importations (`counts`). `probability` and
+    `counts` are (n_draws, n_counties), in the order of the rows of `df`.
 
     Adds their rank among the counties by count and by incidence (the mean over
     the draws of each county's percentile, 0 to 100, the highest being the
@@ -129,17 +134,9 @@ def county_results(
     # clip projections at population size
     projections = jnp.minimum(projections, jnp.array(df["pop"]).reshape(1, -1))
 
-    importation_probability_samples = np.vstack(
-        df["importation_probability_samples"].to_numpy()  # type: ignore
-    ).T
-    importation_count_samples = np.vstack(
-        df["expected_importations_samples"].to_numpy()  # type: ignore
-    ).T
-
-    unconditioned_count_samples = (
-        importation_probability_samples * np.array(projections)
-        + importation_count_samples
-    )
+    unconditioned_count_samples = np.asarray(probability) * np.array(
+        projections
+    ) + np.asarray(counts)
 
     pop = df["pop"].to_numpy().reshape(1, -1)  # shape: (1, n_counties)
 

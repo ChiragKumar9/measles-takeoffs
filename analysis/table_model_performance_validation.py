@@ -5,8 +5,10 @@ the places (counties, and regions made of several counties), in two
 conditions: all the cases including the imported ones (every place), and the
 outbreak cases only (the places that had at least one case of any kind that
 year). A model's forecast of a place is the mean of its predictive draws, the
-expected number of cases; with imports each draw is the simulated imports plus
-the outbreak that follows an import (see outbreak_size.county_scores for the
+expected number of cases; with imports each draw is a simulated world: a place
+is seeded with the probability of the importation model and then has its outbreak
+size, and the imports are Poisson with its expected imports (see
+outbreak_size.future_seeding and outbreak_size.county_scores for the
 metrics). The models:
 
 - the statistical models: three sets of covariates, with and without the
@@ -28,16 +30,17 @@ probability of that many cases (the event-matched scores, see
 outbreak_size.event_scores), at 1+ and 0+ and for the Spearman rho by the
 expected cases; a model without draws keeps the expected cases.
 
-Run it as `uv run analysis/table_model_performance_validation.py`, with
+Run it as `uv run analysis/table_model_performance_validation.py` (with `--s2-only`
+it stops after S2, which is all that choosing the headline models needs), with
 `--likelihood poisson` and `--covariate-scale raw` to score the fits of
 another variant of 06_rolling_validation.py: the names of the files then end
 with that variant (the same suffix as the files of 06).
 
 Reads the draws of 06_rolling_validation.py from outputs/ and writes to
 figures/:
-- table_supplemental_outcome_counts.csv: the places scored, the places with
-  each number of cases and the places flagged, in each year and condition
-  (they do not depend on the model);
+- table_supplemental_outcome_counts.csv: the places scored and the places with
+  each number of cases, in each year and condition (they do not depend on the
+  model; the places each model flags are columns of S1);
 - supplemental_data_s1_county_level_prediction_scoring.csv: every model's scores
   averaged over 2021-2025 and over 2022-2025, each with the lower and upper end
   of a 95% interval from a bootstrap of the places within each year
@@ -46,12 +49,12 @@ figures/:
   on its own split of the places with its level of cases or more against the
   others. A year with no place of the level of cases a
   score is about is left out of that score's mean. The means are checked
-  against the yearly scores, and 1000
-  bootstrap replicates take about 2 to 3 hours (`--replicates` for fewer);
+  against the yearly scores, and the default of 1000
+  bootstrap replicates is slow (`--replicates` for fewer);
 - supplemental_data_s2_model_consistency_across_years.csv: how close each
-  model is to the best model of its pool in every year (in the AUROC for 10+
+  model is to the best model of its pool in every year (in the average precision for 10+
   cases), and its mean gap over 2022-2025 (the years the headline model is
-  chosen on), also with each year weighted by its places with 10+ cases.
+  chosen on, every year weighted equally).
 """
 
 import argparse
@@ -76,16 +79,19 @@ from outbreak_size.county_scores import (
     ScoreBook,
     copy_score,
     count_columns,
+    flagged_counts,
     subset_score,
 )
 from outbreak_size.event_scores import (
     import_count_moments,
     mechanistic_event_scores,
+    mechanistic_outbreak_event_scores,
+    multichain_event_scores,
     statistical_event_scores,
 )
 from outbreak_size.flag_discordance import COVARIATES
-from outbreak_size.importation import expected_case_draws, total_case_draws
-from outbreak_size.mechanistic import ranking_order
+from outbreak_size.future_seeding import county_worlds, world_cases
+from outbreak_size.importation import expected_case_draws
 from outbreak_size.model_designs import (
     COVARIATE_SETS,
     START_YEARS,
@@ -100,6 +106,10 @@ from outbreak_size.model_selection import (
     POPULATION_RANK_MODEL_NAME,
     PRIOR_CASES_MODEL_NAME,
     consistency_table,
+)
+from outbreak_size.multichain import (
+    multichain_expected_cases,
+    multichain_outbreak_sizes,
 )
 from outbreak_size.outbreak_clusters import place_file_clusters
 from outbreak_size.place_scores import place_score_table, place_value_table
@@ -163,18 +173,28 @@ if __name__ == "__main__":
         default=DEFAULT_REPLICATES,
         help="bootstrap replicates of the intervals of S1 (fewer for a quick look)",
     )
+    parser.add_argument(
+        "--s2-only",
+        action="store_true",
+        help="stop after S2 and the table of the outcome counts (the "
+        "selection of the headline models needs no more): S1, with its "
+        "bootstrap, is not written",
+    )
+    parser.add_argument(
+        "--bootstrap-models",
+        nargs="+",
+        default=None,
+        help="the models that get an interval of the bootstrap; the other "
+        "models of S1 have their scores and no interval (NaN)",
+    )
     args = parser.parse_args()
     LIKELIHOOD = args.likelihood
     COVARIATE_SCALE = args.covariate_scale
     VARIANT_SUFFIX = variant_file_suffix(LIKELIHOOD, COVARIATE_SCALE)
 
-    # for each model for each year, we need to calculate:
-    # classification metrics: sensitivity, specificity, roc auc score
-    # regression metrics: RMSE, MAE, rho at >= 0, >= 3, >= 10 case thresholds
-    # we need to calculate classification metrics with and without importations
-
-    # let's first read the real outbreak size data and associated import
-    # probabilities
+    # read the observed cases (analysis dataset and the counties without
+    # vaccine data) and the import probabilities; the metrics are defined in
+    # outbreak_size.county_scores
     analysis = pl.read_csv(
         os.path.join(data_dir, "analysis_dataset.csv"),
         schema_overrides={"fips": pl.String},
@@ -266,20 +286,15 @@ if __name__ == "__main__":
     # which rows of each year's projection dataset are kept (one row per
     # county-year), to apply to the samples
     row_keep = []
-    # the imported cases drawn for each year (the same imports are used for
-    # every model of a year)
-    all_import_draws = []
     for year in validation_years:
-        temp, keep, import_draws = validation_year_rows(
+        temp, keep = validation_year_rows(
             year,
             output_dir,
             import_df,
             analysis,
-            params["seed"],
             list(COVARIATES),
         )
         row_keep.append(keep)
-        all_import_draws.append(import_draws)
         all_counties.append(temp)
     # the expected imports and the probability of an import of every place in
     # each draw (the rates the imports above were drawn from), for the
@@ -297,6 +312,17 @@ if __name__ == "__main__":
         ).T.astype(np.float32)
         for counties in all_counties
     ]
+    # the simulated worlds of each year (the places seeded and the imports
+    # drawn from script 08's probabilities and expected imports as they are;
+    # the same worlds are used for every model of a year)
+    all_worlds = []
+    for year, probability, expected_imports in zip(
+        validation_years, all_import_probability, all_expected_imports
+    ):
+        seeded, imports = county_worlds(
+            probability, expected_imports, params["seed"], year
+        )
+        all_worlds.append((seeded, imports.astype(np.int32)))
 
     # whether each place of each validation year had at least this many cases
     # (including the imported ones) in the year or in any later validation
@@ -403,9 +429,9 @@ if __name__ == "__main__":
                     )
                 )
                 samples = keep_rows(samples, row_keep[idx], "validation draws")
-                # draws of all the cases of the places: the imported cases and,
-                # when there is an import, the outbreak that follows
-                draws_all = total_case_draws(samples, all_import_draws[idx])
+                # draws of all the cases of the places in the simulated worlds:
+                # the imported cases and the outbreak of a seeded place
+                draws_all = world_cases(samples, *all_worlds[idx])[1]
                 # the risk score and the forecast of the cases including
                 # imports: the expected cases (the draws are for the scores of
                 # the distribution)
@@ -419,6 +445,7 @@ if __name__ == "__main__":
                 # probability of the level (outbreak_size.event_scores)
                 cases_score, outbreak_score = statistical_event_scores(
                     samples,
+                    all_import_probability[idx],
                     all_expected_imports[idx],
                     expected,
                     expected_outbreak,
@@ -450,8 +477,8 @@ if __name__ == "__main__":
                 mechanistic_file["cases"], row_keep[idx], "validation draws"
             )
             # The mechanistic model ranks the places (without imports) by the
-            # mean of its Poisson draws, which is not limited by the
-            # population, ties broken by lower coverage. The average of the
+            # mean of its Poisson draws (not limited by the population),
+            # ties broken by lower coverage. The average of the
             # 8000 draws is not used for that ranking: places with the same
             # mean would be ordered by the noise of their draws.
             # Each saved array has one row (the model has a single mean per
@@ -464,36 +491,27 @@ if __name__ == "__main__":
                 row_keep[idx],
                 "validation coverage",
             )[0]
-            # higher score = higher risk (ranking_order puts 0 at the top)
-            local_ranking_score = -np.asarray(
-                ranking_order(
-                    np.asarray(mechanistic_mean),
-                    np.asarray(mechanistic_coverage),
-                ),
-                dtype=float,
+            # the outbreak cases (no imports), as for the statistical models
+            local_ranking_score = mechanistic_outbreak_event_scores(
+                np.asarray(mechanistic_mean, dtype=float),
+                np.asarray(mechanistic_coverage, dtype=float),
             )
 
-            draws_all = total_case_draws(samples, all_import_draws[idx])
+            draws_all = world_cases(samples, *all_worlds[idx])[1]
             expected = expected_case_draws(
                 samples, all_import_probability[idx], all_expected_imports[idx]
             ).mean(axis=0)
-            # the mean of the Poisson outbreak size of each place, limited to
-            # the population: the cases including imports are ranked at the
-            # levels of 5+ cases and more by the probability of the level,
-            # which is exact for a Poisson (outbreak_size.event_scores)
-            mechanistic_mean_limited = keep_rows(
-                mechanistic_file["mean_limited_to_population"],
-                row_keep[idx],
-                "validation mean limited to the population",
-            )[0]
+            # the cases including imports are ranked at the levels of 5+ cases
+            # and more by the probability of the level, which is exact for a
+            # Poisson with the mean above (outbreak_size.event_scores)
             if idx not in import_moments:
                 import_moments[idx] = import_count_moments(
-                    all_expected_imports[idx]
+                    all_import_probability[idx], all_expected_imports[idx]
                 )
             add_scores(
                 "Mechanistic: MMR coverage" + trained_since(start_year),
                 mechanistic_event_scores(
-                    np.asarray(mechanistic_mean_limited, dtype=float),
+                    np.asarray(mechanistic_mean, dtype=float),
                     import_moments[idx],
                     expected,
                 ),
@@ -505,47 +523,40 @@ if __name__ == "__main__":
 
             # the sensitivity analysis with the outbreaks of several chains:
             # every import starts its own independent chain, so after N
-            # imports the outbreak cases are the sum of N independent Poisson
-            # outbreaks with the mean of the place (limited to the
-            # population, as for one chain), which is a Poisson with N times
-            # that mean. The cases of the place are the imported cases plus
-            # these outbreak cases (no import, no cases), and the total over
-            # the chains is limited to the population of the place. The
-            # imports are the same simulated imports as for every other model
-            # of the year
-            chains_rng = np.random.default_rng(
-                [params["seed"], validation_year, 2]
-            )
-            draws_multi = np.minimum(
-                all_import_draws[idx]
-                + chains_rng.poisson(
-                    all_import_draws[idx]
-                    * np.asarray(mechanistic_mean_limited)
+            # imports the outbreak of a seeded place is the sum of N
+            # independent Poisson outbreaks with the mean of the place (as
+            # for one chain), which is a Poisson with N times that mean (one
+            # chain for a seeded place with no import); no limit by the
+            # population, as for the other models. The worlds are the same
+            # simulated worlds as for every other model of the year
+            seeded, imports = all_worlds[idx]
+            draws_multi = world_cases(
+                multichain_outbreak_sizes(
+                    imports,
+                    np.asarray(mechanistic_mean, dtype=float),
+                    np.random.default_rng(
+                        [params["seed"], validation_year, 2]
+                    ),
                 ),
-                all_counties[idx]["pop"].to_numpy(),
+                seeded,
+                imports,
+            )[1]
+            expected_multi = multichain_expected_cases(
+                all_import_probability[idx],
+                all_expected_imports[idx],
+                np.asarray(mechanistic_mean, dtype=float),
             )
-            # the expected cases of this model: after N imports the outbreak
-            # cases have the mean N * m (m: the mean of the place limited to
-            # the population), so with the imported cases the expected cases
-            # are (1 + m) times the expected imports, limited to the
-            # population. The limit is applied to the expectation, which is
-            # exact as long as the limit of the population is not reached
-            # in the draws: it is checked
-            multi_pop = all_counties[idx]["pop"].to_numpy()
-            multi_uncapped = all_expected_imports[idx] * (
-                1 + np.asarray(mechanistic_mean_limited, dtype=float)
-            )
-            share_capped = float((multi_uncapped > multi_pop).mean())
-            assert share_capped < 1e-3, (
-                f"{validation_year}: the expected cases of the multi-chain "
-                f"model reach the population in {100 * share_capped:.3f}% of "
-                "the draws, so their mean is not the mean of the limited cases"
-            )
-            expected_multi = np.minimum(multi_uncapped, multi_pop).mean(axis=0)
             add_scores(
                 "Mechanistic with multi-chain outbreaks: MMR coverage"
                 + trained_since(start_year),
-                expected_multi,
+                # the levels of 5+ cases and more by the probability of the
+                # level, the sum of one Poisson outbreak per import
+                # (outbreak_size.event_scores)
+                multichain_event_scores(
+                    np.asarray(mechanistic_mean, dtype=float),
+                    import_moments[idx],
+                    expected_multi,
+                ),
                 # without imports this model is the mechanistic model above
                 local_ranking_score,
                 draws_multi,
@@ -627,7 +638,7 @@ if __name__ == "__main__":
                     IMPORT_MODEL_NAME,
                     import_score,
                     import_score,
-                    draws_all=all_import_draws[idx],
+                    draws_all=all_worlds[idx][1],
                     forecast_all=import_score,
                 )
 
@@ -653,6 +664,11 @@ if __name__ == "__main__":
     outcome_counts.write_csv(
         os.path.join(fig_dir, "table_supplemental_outcome_counts.csv")
     )
+    # the places each model flags (they depend on the model when a tie crosses the
+    # cutoff: the prior cases and the coverage rank order flag fewer)
+    flagged_counts(scoring_table).write_csv(
+        os.path.join(fig_dir, "table_supplemental_places_flagged.csv")
+    )
     # the yearly scores (not saved): the input of the selection tables below and
     # the reference that the means of S1 are checked against
     print(f"scored {scoring_table['Model'].n_unique()} models")
@@ -664,7 +680,9 @@ if __name__ == "__main__":
     models = scoring_table["Model"].unique(maintain_order=True).to_list()
     pools = {
         "Statistical": [m for m in models if m.startswith("Statistical:")],
-        "Mechanistic": [m for m in models if m.startswith("Mechanistic")],
+        # the model with the outbreaks of several chains is a sensitivity
+        # analysis of S1: it is not ranked in S2 and cannot be the headline
+        "Mechanistic": [m for m in models if m.startswith("Mechanistic:")],
     }
     comparators = {
         "Vaccine coverage ranking": COVERAGE_RANK_MODEL_NAME,
@@ -688,6 +706,8 @@ if __name__ == "__main__":
         f"wrote the selection tables of {len(pools['Statistical'])} "
         f"statistical and {len(pools['Mechanistic'])} mechanistic models"
     )
+    if args.s2_only:
+        raise SystemExit(0)
 
     # the scores of every model for every place and year (in memory: S1 is made
     # from them)
@@ -742,8 +762,9 @@ if __name__ == "__main__":
     )
 
     # S1: the scores of every model averaged over the windows of years, with the
-    # intervals of the bootstrap (written last: script 07 reads it). Each model and condition is one task of a pool of
-    # processes, started fresh (spawn): JAX is multithreaded and must not be forked
+    # intervals of the bootstrap (written last: 06b_choose_headline_models.py
+    # reads it). Each model and condition is one task of a pool of processes,
+    # started fresh (spawn): JAX is multithreaded and must not be forked
     groups = value_groups(value_table)
     prefix = f"{CONDITIONS[0]} | "
     scored_models = [
@@ -761,6 +782,9 @@ if __name__ == "__main__":
             WINDOWS,
             args.replicates,
             params["seed"],
+            None
+            if args.bootstrap_models is None or model in args.bootstrap_models
+            else (),
         )
         for model in scored_models
         for index, condition in enumerate(CONDITIONS)

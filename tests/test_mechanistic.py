@@ -99,13 +99,6 @@ def test_poisson_log_likelihood_matches_scipy():
     assert m.poisson_log_likelihood([1], [0.0]) == -np.inf
 
 
-def test_limit_to_population():
-    np.testing.assert_array_equal(
-        m.limit_to_population(np.array([5.0, 500.0]), np.array([100, 100])),
-        [5.0, 100.0],
-    )
-
-
 def test_ranking_order_breaks_ties_by_coverage_and_keeps_equal_ties():
     mean = np.array([5.0, 5.0, 3.0, 3.0, 3.0, 9.0])
     coverage = np.array([90.0, 95.0, 96.0, 96.0, 92.0, 80.0])
@@ -503,12 +496,12 @@ def test_the_ranking_does_not_depend_on_the_order_of_the_places(seed):
 @pytest.mark.parametrize("slope", [4.0, 0.0, -3.0])
 def test_a_fitted_model_ranks_places_like_coverage(seed, slope):
     # the whole path: places with different populations, cases drawn from the
-    # model (limited by population, as the pipeline does), a fit, and the
+    # model (not limited by population, as the pipeline does), a fit, and the
     # ranking of the fit's mean. A negative true slope is fitted as 0.
     coverage, population = places(500, seed, rounded=True)
     lower, size = m.theory_sizes(coverage, population, R0, EFFECTIVENESS)
     truth = no_effects_fit(3.0, slope)
-    mu = m.limit_to_population(m.predict_mean(truth, lower, size), population)
+    mu = m.predict_mean(truth, lower, size)
     cases = np.random.default_rng(seed).poisson(mu).astype(float)
     fit = m.fit_mechanistic(lower, size, cases)
     assert fit["slope"] >= 0
@@ -516,20 +509,15 @@ def test_a_fitted_model_ranks_places_like_coverage(seed, slope):
     assert_ranks_like_coverage(fit["mean"], coverage)
 
 
-def test_the_mean_limited_to_the_population_does_not_rank_like_coverage():
-    # Why the tables must rank `mean` and not `mean_limited_to_population`:
+def test_the_mean_ranks_like_coverage_whatever_the_population():
     # two lower-coverage places with the same coverage but 500 and 1e6 people
-    # have the same mean, but not the same mean limited to the population.
+    # have the same mean (nothing limits it by the population), so they tie
     coverage = np.array([85.0, 85.0, 90.0])
     population = np.array([500.0, 1e6, 1e6])
     lower, size = m.theory_sizes(coverage, population, R0, EFFECTIVENESS)
     mean = m.predict_mean(no_effects_fit(3.0, 40.0), lower, size)
+    assert mean[0] == mean[1]
     assert_ranks_like_coverage(mean, coverage)
-    limited = m.limit_to_population(mean, population)
-    assert limited[0] < limited[1]  # the 500 people cap the first place
-    assert not np.array_equal(
-        m.ranking_order(limited, coverage), coverage_rank(coverage)
-    )
 
 
 def test_the_known_limit_a_place_smaller_than_the_threshold_size():

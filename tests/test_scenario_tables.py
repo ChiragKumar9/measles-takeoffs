@@ -392,13 +392,6 @@ def intervention_args(
     )
 
 
-def nationwide_args():
-    """The arguments of the nationwide table (it has no doses)."""
-    args = intervention_args()
-    del args["load_coverage_change"]
-    return args
-
-
 def test_county_effects_cover_the_counties_both_project():
     out = st.county_intervention_effects(
         locations=LOCATIONS, **intervention_args()
@@ -540,88 +533,6 @@ def test_an_intervention_that_changes_its_counties_between_years_is_refused():
         )
 
 
-def test_state_doses_sum_the_counties_doses():
-    """State A (counties 01 and 02, cohorts 10 and 40): 1 + 8 = 9 doses in
-    2026, then 0 (county 01 below the baseline, floored) + 8 = 8 in 2027,
-    17 in all; state B (county 04, cohort 50) gets none."""
-    changes = {
-        2026: {"01": 5.0, "02": 10.0, "03": 0.0, "04": 0.0},
-        2027: {"01": -3.0, "02": 10.0, "03": 0.0, "04": 0.0},
-    }
-    out = st.state_intervention_effects(
-        locations=LOCATIONS,
-        **intervention_args(
-            load_coverage_change=lambda intervention, scenario, year: changes[
-                year
-            ]
-        ),
-    )
-    ban = out.filter(pl.col("intervention") == "Ban").sort("state", "year")
-    a = ban.filter(pl.col("state") == "A")
-    b = ban.filter(pl.col("state") == "B")
-    assert a["kindergarten_cohort"].to_list() == [50.0, 50.0]
-    assert a["additional_doses"].to_list() == pytest.approx([9.0, 8.0])
-    assert a["cumulative_additional_doses"].to_list() == pytest.approx(
-        [9.0, 17.0]
-    )
-    assert b["kindergarten_cohort"].to_list() == [50.0, 50.0]
-    assert b["cumulative_additional_doses"].to_list() == [0.0, 0.0]
-
-
-def test_state_effects_sum_the_counties_of_each_state():
-    """Under 'ban' state A (counties 01 and 02) has 5 + 10 = 15 cases against
-    30 (-50%); state B has only county 04 here, with 40 against 40 (the
-    unprojected county 03 is not in either)."""
-    out = st.state_intervention_effects(
-        locations=LOCATIONS, **intervention_args()
-    )
-    ban = out.filter(
-        (pl.col("intervention") == "Ban") & (pl.col("year") == 2026)
-    )
-    changes = dict(zip(ban["state"], ban["pct_change_mean"]))
-    assert changes["A"] == pytest.approx(-50.0)
-    assert changes["B"] == pytest.approx(0.0)
-    assert out.height == 2 * 2 * 2  # states, years and interventions
-
-
-def test_nationwide_summary_has_baseline_and_interventions():
-    out = st.nationwide_summary(**nationwide_args())
-    assert out["intervention"].unique().sort().to_list() == [
-        "Ban",
-        "Improve",
-        "baseline",
-    ]
-    baseline = out.filter(pl.col("intervention") == "baseline").sort("year")
-    # all four counties: 10 + 20 + 30 + 40 (each draw, importation probability 1)
-    assert baseline["single_year_cases_mean"].to_list() == pytest.approx(
-        [100.0, 100.0]
-    )
-    assert baseline["cumulative_cases_mean"].to_list() == pytest.approx(
-        [100.0, 200.0]
-    )
-    ban = out.filter(pl.col("intervention") == "Ban").sort("year")
-    # the counties both project: 5 + 10 + 40 = 55 a year
-    assert ban["single_year_cases_mean"].to_list() == pytest.approx(
-        [55.0, 55.0]
-    )
-    assert ban["cumulative_cases_median"].to_list() == pytest.approx(
-        [55.0, 110.0]
-    )
-    assert ban["single_year_cases_p025"].to_list() == pytest.approx(
-        [55.0, 55.0]
-    )
-
-
-# --- the clamp to the baseline and the percent averted ----------------------------
-
-
-def test_percent_averted_is_positive_when_cases_are_averted():
-    out = st.percent_averted(
-        jnp.array([[15.0, 5.0, 3.0]]), jnp.array([[10.0, 10.0, 0.0]])
-    )
-    assert out.tolist() == [[-50.0, 50.0, 0.0]]  # type: ignore
-
-
 def test_clamp_takes_the_smaller_draw_where_intervened_and_leaves_the_rest_alone():
     predictions = jnp.array([[5.0, 30.0, 12.0], [12.0, 10.0, 7.0]])
     baseline = jnp.array([[10.0, 20.0, 9.0], [10.0, 20.0, 9.0]])
@@ -681,54 +592,32 @@ def test_without_the_clamp_the_county_table_keeps_the_draws_as_saved():
     assert four["pct_change_mean"].to_list() == pytest.approx([12.5, 12.5])
 
 
-def test_nationwide_summary_reports_the_percent_averted_in_all_counties_and_in_the_touched_ones():
-    out = st.nationwide_summary(**nationwide_args())
-    ban = out.filter(pl.col("intervention") == "Ban").sort("year")
-    # the counties both project (01, 02, 04): the baseline has 10 + 20 + 40 = 70
-    # cases a year, the intervention 5 + 10 + 40 = 55: 15 / 70 averted; in the
-    # intervened counties (01, 02): 15 of 30 = 50%
-    assert ban["single_year_pct_averted_median"].to_list() == pytest.approx(
-        [100 * 15 / 70] * 2
-    )
-    assert ban["cumulative_pct_averted_median"].to_list() == pytest.approx(
-        [100 * 15 / 70] * 2
-    )
-    assert ban[
-        "single_year_pct_averted_touched_median"
-    ].to_list() == pytest.approx([50.0, 50.0])
-    assert ban[
-        "cumulative_pct_averted_touched_p975"
-    ].to_list() == pytest.approx([50.0, 50.0])
-    baseline = out.filter(pl.col("intervention") == "baseline")
-    assert baseline["single_year_pct_averted_median"].null_count() == 2
-
-
 # --- a seeding that differs by year ---------------------------------------------
 
 
 def seeding_by_year(year):
-    """Every county is seeded with probability 1 in 2026 and 0.5 in 2027, with
-    no imports."""
-    return jnp.full((3, 4), 1.0 if year == 2026 else 0.5), jnp.zeros((3, 4))
+    """Every county is seeded with probability 1 and no imports in 2026, and
+    with probability 0.5 and 10 imports in 2027."""
+    if year == 2026:
+        return jnp.full((3, 4), 1.0), jnp.zeros((3, 4))
+    return jnp.full((3, 4), 0.5), jnp.full((3, 4), 10.0)
 
 
 def test_the_tables_take_the_importation_draws_of_each_year_from_a_function():
-    args = nationwide_args()
+    """County 01 has 10 cases without an intervention and 5 under the ban
+    (times the probability, plus the imports): 2026 5 against 10, -50%; 2027
+    2.5 + 10 = 12.5 against 5 + 10 = 15, -16.67%; since 2026 (5 + 12.5) /
+    (10 + 15) - 1 = -30%."""
+    args = intervention_args()
     args["importation_samples"] = seeding_by_year
     args["importation_count_samples"] = None
-    out = st.nationwide_summary(**args)
-    baseline = out.filter(pl.col("intervention") == "baseline").sort("year")
-    # all four counties: 100 cases at probability 1 (2026), 50 at 0.5 (2027)
-    assert baseline["single_year_cases_mean"].to_list() == pytest.approx(
-        [100.0, 50.0]
-    )
-    ban = out.filter(pl.col("intervention") == "Ban").sort("year")
-    assert ban["single_year_cases_mean"].to_list() == pytest.approx(
-        [55.0, 27.5]
-    )
-    # the percent averted is the same in both years (15 of 70 cases)
-    assert ban["single_year_pct_averted_median"].to_list() == pytest.approx(
-        [100 * 15 / 70] * 2
+    out = st.county_intervention_effects(locations=LOCATIONS, **args)
+    ban = out.filter(
+        (pl.col("fips") == "01") & (pl.col("intervention") == "Ban")
+    ).sort("year")
+    assert ban["pct_change_mean"].to_list() == pytest.approx([-50.0, -100 / 6])
+    assert ban["cumulative_pct_change_mean"].to_list() == pytest.approx(
+        [-50.0, -30.0]
     )
 
 
@@ -764,3 +653,276 @@ def test_the_importation_columns_are_the_import_probability_not_the_seeding_one(
         [0.2, 0.2]
     )
     assert one["expected_cases_mean"].to_list() == pytest.approx([10.0, 5.0])
+
+
+# --- the strategies composed from the interventions that treat every county ---
+
+
+def composed_inputs():
+    """Two draws of three counties: the baseline's, and an intervention that
+    changes the first two (not the third)."""
+    baseline = np.array([[10.0, 10.0, 10.0], [20.0, 20.0, 20.0]])
+    pkg = {
+        "fips": ["a", "b", "c"],
+        "predictions": jnp.array([[4.0, 12.0, 1.0], [30.0, 5.0, 1.0]]),
+        "intervention_applied": [True, True, False],
+    }
+    return baseline, pkg
+
+
+def test_a_composed_county_has_its_share_of_the_signed_effect():
+    """County a: draw 1 10 + 0.5 * (4 - 10) = 7; draw 2 20 + 0.5 * (30 - 20)
+    = 25 (more than the baseline: not clamped). County b (share 1): 12 and 5.
+    County c (share 0): the baseline."""
+    baseline, pkg = composed_inputs()
+    out = st.composed_package(baseline, pkg, shares=np.array([0.5, 1.0, 0.0]))
+    assert np.asarray(out["predictions"]).tolist() == [
+        [7.0, 12.0, 10.0],
+        [25.0, 5.0, 20.0],
+    ]
+    assert out["intervention_applied"] == [True, True, False]
+    assert out["fips"] == ["a", "b", "c"]
+
+
+def test_a_composed_package_without_shares_treats_the_intervened_whole():
+    baseline, pkg = composed_inputs()
+    out = st.composed_package(baseline, pkg)
+    # the third county is not intervened: the baseline's draws, not the
+    # intervention's own (1 and 1)
+    assert np.asarray(out["predictions"]).tolist() == [
+        [4.0, 12.0, 10.0],
+        [30.0, 5.0, 20.0],
+    ]
+
+
+def loaders(years_apart=False):
+    """Loaders of one intervention that changes county a only; the probability
+    of an import is 0.5 and one import is expected in every county."""
+    baseline = jnp.array([[10.0, 10.0], [20.0, 20.0]])
+    pkg = {
+        "fips": ["a", "b"],
+        "predictions": jnp.array([[4.0, 12.0], [30.0, 5.0]]),
+        "intervention_applied": [True, False],
+    }
+    return (
+        lambda scenario, year: baseline,
+        lambda intervention, scenario, year: pkg,
+        lambda year: (np.full((2, 2), 0.5), np.ones((2, 2))),
+    )
+
+
+def test_cases_averted_by_year_are_the_signed_difference_times_the_probability():
+    """Draw 1 of county a: (10 - 4) * 0.5 = 3; draw 2: (20 - 30) * 0.5 = -5
+    (more cases than the baseline: negative, not clamped). County b is not
+    intervened: 0. The baseline's cases
+    are 10 * 0.5 + 1 = 6 and 20 * 0.5 + 1 = 11."""
+    load_baseline, load_intervention, importation = loaders()
+    out = list(
+        st.averted_cases_by_year(
+            load_baseline,
+            load_intervention,
+            "baseline",
+            "x",
+            [2027, 2028],
+            importation,
+            ["a", "b"],
+        )
+    )
+    assert [year for year, _, _ in out] == [2027, 2028]
+    _, averted, baseline_cases = out[0]
+    assert averted.tolist() == [[3.0, 0.0], [-5.0, 0.0]]
+    assert baseline_cases.tolist() == [[6.0, 6.0], [11.0, 11.0]]
+
+
+def test_cumulative_averted_adds_the_years():
+    load_baseline, load_intervention, importation = loaders()
+    averted, baseline_total = st.cumulative_averted(
+        load_baseline,
+        load_intervention,
+        "baseline",
+        "x",
+        [2027, 2028],
+        importation,
+        ["a", "b"],
+    )
+    assert averted.tolist() == [[6.0, 0.0], [-10.0, 0.0]]
+    # two years of 6 + 6 and 11 + 11 baseline cases
+    assert baseline_total.tolist() == [24.0, 44.0]
+
+
+def test_a_refused_intervention_has_to_project_the_baselines_counties():
+    load_baseline, load_intervention, importation = loaders()
+    with pytest.raises(ValueError):
+        list(
+            st.averted_cases_by_year(
+                load_baseline,
+                load_intervention,
+                "baseline",
+                "x",
+                [2027],
+                importation,
+                ["a", "other"],
+            )
+        )
+
+
+def test_effects_of_units_sum_the_counties_of_each_unit():
+    averted = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert st.effects_of_units(averted, [[0], [1, 2]]).tolist() == [
+        [1.0, 5.0],
+        [4.0, 11.0],
+    ]
+
+
+def test_the_spend_curve_adds_whole_units_then_part_of_the_next():
+    """Costs 10, 20, 30 (total 60), effects 1, 2, 3: at 5 doses half of the
+    first unit (0.5); at 10 the first unit; at 20 the first and half of the
+    second (1 + 1); at 30 the first two (3); at 60 all (6); beyond, NaN."""
+    effects = np.array([[1.0, 2.0, 3.0]])
+    out = st.spend_curve(
+        effects, [10.0, 20.0, 30.0], [5, 10, 20, 30, 60, 70], False
+    )
+    assert out[0, :5].tolist() == pytest.approx([0.5, 1.0, 2.0, 3.0, 6.0])
+    assert np.isnan(out[0, 5])
+
+
+def test_the_spend_curve_of_whole_units_steps_when_a_unit_is_paid_for():
+    effects = np.array([[1.0, 2.0, 3.0]])
+    out = st.spend_curve(
+        effects, [10.0, 20.0, 30.0], [5, 10, 29, 30, 60], True
+    )
+    assert out[0].tolist() == [0.0, 1.0, 1.0, 3.0, 6.0]
+
+
+def test_the_spend_curve_leaves_out_units_that_cost_nothing():
+    effects = np.array([[5.0, 7.0]])
+    out = st.spend_curve(effects, [0.0, 10.0], [5, 10], False)
+    assert out[0].tolist() == pytest.approx([3.5, 7.0])
+
+
+def strategy_inputs():
+    load_baseline, load_intervention, importation = loaders()
+    return dict(
+        scenario="baseline",
+        future_years=[2027, 2028],
+        load_baseline=load_baseline,
+        load_intervention=load_intervention,
+        load_coverage_change=lambda base, scenario, year: {
+            "a": 10.0,
+            "b": 0.0,
+        },
+        importation=importation,
+        baseline_fips=["a", "b"],
+        locations=pl.DataFrame(
+            {
+                "fips": ["a", "b"],
+                "state": ["X", "Y"],
+                "kindergarten_cohort": [100.0, 50.0],
+            }
+        ),
+        scenario_label="Baseline",
+    )
+
+
+def test_strategy_effects_percent_doses_and_efficiency():
+    """A strategy that treats county a whole averts 3 of the 12 cases of draw
+    1 (25%) each year and -5 of the 22 of draw 2 (the intervention's 30 is
+    above the baseline's 20: negative, not clamped), so the median of the two
+    draws is (25 - 22.73) / 2 = 1.14%.
+    County a costs 2 doses * 100 children * 10 points / 100 = 20 doses a
+    year, half of it 10; two years 40. The cases averted since the first
+    year are 6 and -10 in the two draws: per 10,000 doses 6 / 40 * 10,000 =
+    1,500 and -2,500, median -500."""
+    strategies = [
+        {"label": "whole", "budget": "b", "base": "x", "shares": [1.0, 0.0]},
+        {"label": "half", "budget": "b", "base": "x", "shares": [0.5, 0.0]},
+    ]
+    national, states = st.strategy_effects(strategies, **strategy_inputs())
+    assert national.height == 4 and states.height == 8
+    whole = national.filter(
+        (pl.col("strategy") == "whole") & (pl.col("year") == 2028)
+    ).row(0, named=True)
+    assert whole["pct_averted_median"] == pytest.approx((25 - 500 / 22) / 2)
+    assert whole["cumulative_pct_averted_median"] == pytest.approx(
+        (25 - 1000 / 44) / 2
+    )
+    assert (whole["doses"], whole["cumulative_doses"]) == (20.0, 40.0)
+    assert whole["counties_treated"] == 1
+    assert whole["cumulative_cases_averted_per_10k_doses_median"] == (
+        pytest.approx(-500.0)
+    )
+    half = national.filter(
+        (pl.col("strategy") == "half") & (pl.col("year") == 2027)
+    ).row(0, named=True)
+    assert half["doses"] == 10.0
+    assert half["cases_averted_median"] == pytest.approx(
+        -0.5
+    )  # (1.5 - 2.5) / 2
+
+
+def test_strategy_effects_by_state():
+    """State X is county a alone: 3 of its 6 cases averted in draw 1 (50%)
+    and -5 of its 11 in draw 2 (-45.45%), median 2.27%; state Y has no averted
+    cases."""
+    strategies = [
+        {"label": "whole", "budget": "b", "base": "x", "shares": [1.0, 0.0]}
+    ]
+    _, states = st.strategy_effects(strategies, **strategy_inputs())
+    x = states.filter((pl.col("state") == "X") & (pl.col("year") == 2027)).row(
+        0, named=True
+    )
+    y = states.filter((pl.col("state") == "Y") & (pl.col("year") == 2027)).row(
+        0, named=True
+    )
+    assert x["pct_averted_median"] == pytest.approx((50 - 500 / 11) / 2)
+    assert y["pct_averted_median"] == 0.0
+    assert (x["doses"], y["doses"]) == (20.0, 0.0)
+
+
+def test_a_strategy_with_counties_of_its_own_in_each_draw_gives_the_means_of_the_draws():
+    """Draw 1 treats county a (3 of the 12 cases averted, 20 doses) and draw 2 treats county b (nothing
+    averted, no doses): 25% and 0% a year, median 12.5%; the doses and the counties treated are the means
+    over the draws (10 and 1); state X is 50% and 0%, median 25%."""
+    per_draw = np.array([[1.0, 0.0], [0.0, 1.0]])
+    strategies = [
+        {"label": "random", "budget": "b", "base": "x", "shares": per_draw},
+        {"label": "whole", "budget": "b", "base": "x", "shares": [1.0, 0.0]},
+        # the same counties in both draws: the same as the strategy with the counties given once
+        {
+            "label": "same",
+            "budget": "b",
+            "base": "x",
+            "shares": np.array([[1.0, 0.0], [1.0, 0.0]]),
+        },
+    ]
+    national, states = st.strategy_effects(strategies, **strategy_inputs())
+
+    def row(label, year):
+        return national.filter(
+            (pl.col("strategy") == label) & (pl.col("year") == year)
+        ).row(0, named=True)
+
+    random = row("random", 2027)
+    assert random["pct_averted_median"] == pytest.approx(12.5)
+    assert (random["doses"], random["counties_treated"]) == (10.0, 1)
+    assert row("random", 2028)[
+        "cumulative_pct_averted_median"
+    ] == pytest.approx(12.5)
+    assert row("random", 2028)["cumulative_doses"] == 20.0
+    for column in (
+        "pct_averted_median",
+        "cumulative_pct_averted_median",
+        "doses",
+        "cumulative_doses",
+        "counties_treated",
+    ):
+        assert row("same", 2028)[column] == pytest.approx(
+            row("whole", 2028)[column]
+        )
+    x = states.filter(
+        (pl.col("strategy") == "random")
+        & (pl.col("state") == "X")
+        & (pl.col("year") == 2027)
+    ).row(0, named=True)
+    assert x["pct_averted_median"] == pytest.approx(25.0)
+    assert x["doses"] == 10.0

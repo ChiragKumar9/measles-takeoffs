@@ -8,9 +8,8 @@ from outbreak_size.poisson import LIKELIHOODS
 def variant_file_suffix(likelihood: str, covariate_scale: str) -> str:
     """
     The part of a rolling-validation file name that says which variant made
-    it. The variant of every fit made before there were variants (a negative
-    binomial likelihood with the natural covariate scale) has no suffix, so
-    those files keep their names; any other variant adds what differs, for
+    it. The default variant (a negative binomial likelihood with the natural
+    covariate scale) has no suffix; any other variant adds what differs, for
     example "_likelihood=poisson" or "_covariate_scale=raw".
     """
     if likelihood not in LIKELIHOODS:
@@ -43,8 +42,7 @@ def validation_file_name(
     training years, the pooling, the CAR switch, the model with its variant
     suffix (model name + variant_file_suffix) and the prior. A name too long
     for the file system writes the years as a range, [2011-2024] instead of
-    [2011, 2012, ..., 2024]; every other name is the full one, so the files
-    already saved keep theirs.
+    [2011, 2012, ..., 2024]; every other name is the full one.
     """
 
     def name(years_text: str) -> str:

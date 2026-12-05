@@ -4,12 +4,17 @@ import pytest
 from outbreak_size import future_seeding
 from outbreak_size.future_seeding import (
     FutureSeeding,
+    baseline_risk_by_year,
+    county_scoring_seeding,
+    county_worlds,
     draw_seeding,
     import_log_spread,
+    make_future_seeding,
+    risk_weights,
     trend_line,
-    validation_seeding,
     world_cases,
 )
+from outbreak_size.samples_io import save_samples
 
 
 def test_import_spread_is_the_sd_of_the_log_yearly_change_without_the_covid_years():
@@ -44,9 +49,7 @@ def flat_line(value):
     )
 
 
-def seeding_of(
-    p, e, rho, imports, spread=False, n_draws=3, seed=1, rho_floor=0.0
-):
+def seeding_of(p, e, rho, imports, spread=False, n_draws=3, seed=1):
     probability = np.tile(np.array(p, dtype=float), (n_draws, 1))
     counts = np.tile(np.array(e, dtype=float), (n_draws, 1))
     return FutureSeeding(
@@ -55,7 +58,6 @@ def seeding_of(
         flat_line(rho),
         imports,
         0.5,
-        rho_floor,
         seed,
         imports_spread=spread,
     )
@@ -107,8 +109,8 @@ def imports_spread_seeding(n_draws=4000, seed=1):
 
 
 def test_the_spread_gives_each_draw_and_year_its_own_import_level():
-    # CHANGED on purpose (it asserted that a draw's level was the same in
-    # every year): the level of a year is independent of the other years'
+    # the level of a year is independent of the other years' levels in the same
+    # draw
     seeding = imports_spread_seeding()
     levels = {year: seeding.imports_of(year) for year in (2027, 2028, 2029)}
     for year, level in levels.items():
@@ -165,19 +167,10 @@ def test_rho_is_the_trend_of_its_line_for_every_draw_and_year():
     years = [2021, 2022, 2023, 2024, 2025]
     line = trend_line(dict(zip(years, [1.0, 2.0, 2.0, 3.0, 2.5])), years)
     seeding = FutureSeeding(
-        np.full((50, 2), 0.5), np.ones((50, 2)), line, 8, 0.5, -100.0, 1
+        np.full((50, 2), 0.5), np.ones((50, 2)), line, 8, 0.5, 1
     )
     for year in (2027, 2030):
         assert seeding.rho(year) == pytest.approx(np.full(50, line(year)))
-
-
-def test_rho_never_falls_below_the_floor():
-    # a falling line, 2.0 at 2021 and 0.2 at 2023: in 2030 it is negative
-    line = trend_line({2021: 2.0, 2022: 1.1, 2023: 0.2}, [2021, 2022, 2023])
-    seeding = FutureSeeding(
-        np.full((50, 2), 0.5), np.ones((50, 2)), line, 8, 0.5, 0.3, 1
-    )
-    assert (seeding.rho(2030) >= 0.3).all()
 
 
 def test_total_draws_are_the_sizes_of_the_seeded_places_plus_poisson_imports():
@@ -206,7 +199,6 @@ def test_every_draw_seeds_exactly_its_own_target_whatever_its_probabilities():
         flat_line(0.15),
         8,
         0.5,
-        0.0,
         1,
         imports_spread=False,
     )
@@ -218,7 +210,7 @@ def test_a_year_is_solved_once_whatever_the_order_of_the_years():
     seeding = imports_spread_seeding(n_draws=200)
     calls = []
     solve = seeding._c
-    seeding._c = lambda year: calls.append(year) or solve(year)
+    seeding._c = lambda year, hazard: calls.append(year) or solve(year, hazard)
     first = seeding(2027)
     seeding(2028)
     again = seeding(2027)  # the arrays of 2027 are rebuilt from its stored c
@@ -255,40 +247,232 @@ def test_the_seeding_draws_follow_their_probability_and_expected_imports():
     assert (again[0] == seeded).all() and (again[1] == imports).all()
 
 
-def test_a_validation_year_uses_only_what_is_known_before_it(monkeypatch):
-    rho = {2019: 1.0, 2020: 1.5, 2021: 2.5, 2022: 9.0}
-    imports = {
-        2012: 10,
-        2013: 20,
-        2014: 10,
-        2015: 40,
-        2019: 40,
-        2020: 4000,
-        2021: 40,
-        2022: 50,
-        2023: 12345,
-    }
-    seen = {}
+def test_an_imports_multiplier_scales_the_imports_and_the_expected_imports_of_its_years():
+    p, e = [0.2, 0.4, 0.1], [0.3, 0.6, 0.2]
+    base = seeding_of(p, e, rho=1.0, imports=0.5, spread=True, n_draws=5)
+    probability = np.tile(np.array(p, dtype=float), (5, 1))
+    counts = np.tile(np.array(e, dtype=float), (5, 1))
+    scaled = FutureSeeding(
+        probability,
+        counts,
+        flat_line(1.0),
+        0.5,
+        0.5,
+        1,
+        imports_spread=True,
+        imports_multiplier={2028: 2.0},
+    )
+    # the years not in the multiplier are untouched, exactly
+    assert np.array_equal(scaled.imports_of(2027), base.imports_of(2027))
+    assert np.array_equal(scaled(2027)[0], base(2027)[0])
+    assert np.array_equal(scaled(2027)[1], base(2027)[1])
+    # the imports of 2028 are twice the baseline's (the same draws), and so are the expected imports
+    assert np.allclose(scaled.imports_of(2028), 2.0 * base.imports_of(2028))
+    assert np.allclose(scaled(2028)[1], 2.0 * base(2028)[1])
+    # more places are seeded when there are more imports
+    assert (scaled(2028)[0].sum(axis=1) > base(2028)[0].sum(axis=1)).all()
+    # without the spread every draw has exactly N times the factor
+    flat = FutureSeeding(
+        probability,
+        counts,
+        flat_line(1.0),
+        10.0,
+        0.5,
+        1,
+        imports_spread=False,
+        imports_multiplier={2030: 1.5},
+    )
+    assert np.allclose(flat.imports_of(2030), 15.0)
+    assert np.allclose(flat.imports_of(2029), 10.0)
 
-    def places_per_import(data_dir, years):
-        seen["years"] = years
-        return rho, imports
 
+def rho_spread_seeding(n_draws=4000, seed=1):
+    return FutureSeeding(
+        np.full((n_draws, 2), 0.5),
+        np.ones((n_draws, 2)),
+        flat_line(2.0),
+        8,
+        0.5,
+        seed,
+        rho_log_sd=0.4,
+    )
+
+
+def test_rho_with_a_spread_is_log_normal_around_the_trend_and_independent_between_years():
+    seeding = rho_spread_seeding()
+    rho = {year: seeding.rho(year) for year in (2027, 2028)}
+    for level in rho.values():
+        assert np.median(level) == pytest.approx(2.0, rel=0.05)
+        assert np.log(level).std() == pytest.approx(0.4, rel=0.05)
+    assert abs(np.corrcoef(np.log(rho[2027]), np.log(rho[2028]))[0, 1]) < 0.05
+    # the same in every call, not the same as the imports' draws
+    assert seeding.rho(2027) == pytest.approx(rho_spread_seeding().rho(2027))
+    assert not np.allclose(
+        np.log(rho[2027]) / 0.4,
+        np.log(seeding.imports_of(2027) / 8) / 0.5,
+    )
+
+
+def test_a_draw_seeds_its_own_rho_times_its_own_imports():
+    seeding = rho_spread_seeding(n_draws=50)
+    probability, _ = seeding(2027)
+    target = np.minimum(seeding.rho(2027) * seeding.imports_of(2027), 1.94)
+    assert probability.sum(axis=1) == pytest.approx(target, abs=1e-6)
+
+
+def test_the_risk_weights_are_the_percentiles_of_figure_4a_over_their_mean():
+    # percentiles (rank - 1) / 3 of [1, 5, 2, 9]: 0, 2/3, 1/3, 1 (mean 0.5), so the
+    # weights run from 0 to 2; a tie shares its average rank
+    assert risk_weights([1.0, 5.0, 2.0, 9.0]) == pytest.approx(
+        [0.0, 4 / 3, 2 / 3, 2.0]
+    )
+    # ranks 1.5, 1.5, 3 -> (rank - 1) / 2 = 0.25, 0.25, 1 (mean 0.5)
+    assert risk_weights([3.0, 3.0, 8.0]) == pytest.approx([0.5, 0.5, 2.0])
+    assert risk_weights([3.0, 3.0, 8.0]).mean() == pytest.approx(1.0)
+    # the percentile of Figure 4a (outbreak_size.ranking)
+    from outbreak_size.ranking import percentile_of_scores
+
+    risk = [4.0, 1.0, 7.0, 7.0, 2.0]
+    weights = risk_weights(risk)
+    assert weights == pytest.approx(
+        np.array(percentile_of_scores(risk))
+        / percentile_of_scores(risk).mean()
+    )
+
+
+def test_the_places_beyond_the_imports_follow_the_local_risk():
+    # two places with the same imports, risks 0 and 1: the percentiles of Figure 4a
+    # are 0 and 1, so the weights are 0 and 2: the place at the lowest risk has none
+    # of the places beyond the imports and the highest has the one expected place
+    # (8 imports, rho 0.125): the probabilities are 0 and 1
+    def seeding_with(risk_by_year):
+        return FutureSeeding(
+            np.full((3, 2), 0.5),
+            np.ones((3, 2)),
+            flat_line(0.125),
+            8,
+            0.5,
+            1,
+            imports_spread=False,
+            risk_by_year=risk_by_year,
+        )
+
+    probability, counts = seeding_with({2027: np.array([0.0, 1.0])})(2027)
+    assert probability == pytest.approx(np.tile([0.0, 1.0], (3, 1)), abs=1e-6)
+    assert probability.sum(axis=1) == pytest.approx([1.0] * 3, abs=1e-9)
+    # the imports are placed by the expected imports alone
+    assert counts == pytest.approx(np.full((3, 2), 4.0))
+    # a year without risk, and a risk with equal values, follow the imports
+    without = seeding_with({})(2028)[0]
+    assert without == pytest.approx(np.full((3, 2), 0.5), abs=1e-6)
+    equal = seeding_with({2027: np.array([4.0, 4.0])})(2027)[0]
+    assert equal == pytest.approx(without, abs=1e-6)
+    # the risk of a call replaces that of the year, and the years are cached apart
+    seeding = seeding_with({2027: np.array([0.0, 1.0])})
+    assert seeding(2027, risk=np.array([1.0, 0.0]))[0] == pytest.approx(
+        np.tile([1.0, 0.0], (3, 1)), abs=1e-6
+    )
+    assert seeding(2027)[0] == pytest.approx(probability)
+
+
+def test_the_baseline_risk_is_the_mean_outbreak_size_of_each_county(tmp_path):
+    for year in (2027, 2028, 2029, 2030):
+        draws = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 5.0]]) + year
+        save_samples(
+            str(
+                tmp_path
+                / f"risk_projections_baseline_{year}_globals_prior_sd=10.npz"
+            ),
+            draws,
+        )
+    risk = baseline_risk_by_year(str(tmp_path), 10)
+    assert sorted(risk) == [2027, 2028, 2029, 2030]
+    assert risk[2029] == pytest.approx([2031.0, 2031.0, 2033.0])
+
+
+def test_rho_of_the_years_after_2026_keeps_its_value_in_2026(monkeypatch):
+    rho = {2011: 1.0, 2012: 2.0, 2013: 2.0, 2014: 3.0}
+    imports = {2011: 10, 2012: 20, 2013: 10, 2014: 40}
     monkeypatch.setattr(
-        future_seeding, "places_per_import_series", places_per_import
+        future_seeding,
+        "places_per_import_series",
+        lambda data_dir, years: (rho, imports),
     )
-    probability = np.full((4, 3), 0.2)
-    counts = np.full((4, 3), 0.1)
-    seeding = validation_seeding(
-        probability, counts, "data", 2022, {"rho_floor": 0.5}, 1
+    settings = {"rho_fit_years": [2012, 2013, 2014], "imports_year": 2014}
+    seeding = make_future_seeding(
+        np.full((5, 2), 0.5), np.ones((5, 2)), "data", settings, 1
     )
-    # the years of rho are those before the year; rho is the mean of the three
-    # years before it (2019-2021), the same in the whole year; the imports are
-    # those of 2021 (the year before 2022), their spread that of the changes up
-    # to 2021 (2022 and 2023 are not used)
-    assert max(seen["years"]) == 2021
-    assert seeding.rho(2022) == pytest.approx([(1.0 + 1.5 + 2.5) / 3] * 4)
-    assert seeding.imports_level == 40
-    known = {y: n for y, n in imports.items() if y <= 2021}
-    assert seeding.imports_log_sd == pytest.approx(import_log_spread(known))
+    line = trend_line(rho, [2012, 2013, 2014])
+    assert seeding.rho_trend(2026) == pytest.approx(line(2026))
+    assert seeding.rho_trend(2030) == pytest.approx(line(2026))
+    assert seeding.rho_trend(2025) == pytest.approx(line(2025))
+    # rho and the imports have the spread of their yearly changes
+    assert seeding.rho_log_sd == pytest.approx(import_log_spread(rho))
+    assert seeding.imports_log_sd == pytest.approx(import_log_spread(imports))
     assert seeding.imports_spread
+
+
+def settings_of_the_toy_series(monkeypatch):
+    rho = {2011: 1.0, 2012: 2.0, 2013: 2.0, 2014: 3.0}
+    imports = {2011: 10, 2012: 20, 2013: 10, 2014: 40}
+    monkeypatch.setattr(
+        future_seeding,
+        "places_per_import_series",
+        lambda data_dir, years: (rho, imports),
+    )
+    return {"rho_fit_years": [2012, 2013, 2014], "imports_year": 2014}
+
+
+def test_the_county_scoring_of_a_known_year_uses_the_importation_draws_as_they_are(
+    monkeypatch,
+):
+    settings = settings_of_the_toy_series(monkeypatch)
+    probability, counts = np.full((6, 3), 0.2), np.full((6, 3), 0.25)
+    got = county_scoring_seeding(
+        2014, probability, counts, "data", settings, 1
+    )
+    assert got[0] is probability and got[1] is counts
+
+
+def test_the_county_scoring_of_a_later_year_is_the_seeding_of_that_year(
+    monkeypatch,
+):
+    settings = settings_of_the_toy_series(monkeypatch)
+    n_places = 400
+    risk = np.random.default_rng(0).gamma(1.0, 5.0, n_places)
+    probability = np.full((50, n_places), 0.01)
+    counts = np.full((50, n_places), 0.01)
+    got = county_scoring_seeding(
+        2015, probability, counts, "data", settings, 1, risk=risk
+    )
+    seeding = make_future_seeding(probability, counts, "data", settings, 1)
+    want = seeding(2015, risk=risk)
+    assert got[0] == pytest.approx(want[0]) and got[1] == pytest.approx(
+        want[1]
+    )
+    # the draws seed their own rho times their own imports (those below the
+    # cap of the number of places), and the riskiest place is seeded more
+    # often than the least risky one
+    target = seeding.rho(2015) * seeding.imports_of(2015)
+    below = target < 300
+    assert below.sum() > 10
+    assert got[0].sum(axis=1)[below] == pytest.approx(target[below], rel=1e-6)
+    assert got[0][:, risk.argmax()].mean() > got[0][:, risk.argmin()].mean()
+
+
+def test_the_county_worlds_share_their_imports_between_models_and_follow_the_probability():
+    n = 20000
+    counts = np.tile([0.5, 2.0], (n, 1))
+    first = np.tile([0.1, 0.9], (n, 1))
+    second = np.tile([0.6, 0.3], (n, 1))
+    seeded_a, imports_a = county_worlds(first, counts, 1, 2026)
+    seeded_b, imports_b = county_worlds(second, counts, 1, 2026)
+    # the models of a year have the same imports whatever their probabilities
+    assert np.array_equal(imports_a, imports_b)
+    assert seeded_a.mean(axis=0) == pytest.approx([0.1, 0.9], abs=0.01)
+    assert seeded_b.mean(axis=0) == pytest.approx([0.6, 0.3], abs=0.01)
+    assert imports_a.mean(axis=0) == pytest.approx([0.5, 2.0], abs=0.03)
+    # another year has other worlds
+    assert not np.array_equal(
+        imports_a, county_worlds(first, counts, 1, 2025)[1]
+    )

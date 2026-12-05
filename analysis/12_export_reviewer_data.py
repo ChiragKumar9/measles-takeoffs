@@ -1361,7 +1361,7 @@ REMOVED_OUTBREAK_NOTE = {  # (state, county, year) -> note for the three outbrea
         2016,
     ): "Outbreak in an ICE detention facility: https://doi.org/10.1093/cid/ciy819",
 }
-# the four county-years in exclude_16_17 (analysis/03_random_walk_poisson.py:56-60)
+# the four county-years in exclude_16_17 (analysis/03_random_walk_poisson.py)
 MN_2017_COUNTIES = {"Hennepin", "Ramsey", "Crow Wing", "Le Sueur"}
 MN_2017_NOTE = (
     "2017 Minnesota measles outbreak, a clustered outbreak largely among under-vaccinated Somali-American children "
@@ -2651,8 +2651,7 @@ Origin of each imputed field (county-years):
    (`nonmed_exempt_pct_source` = state) are CDC's *Non-Medical Exemption*. For state-years where CDC
    reports only *Any Exemption* (which includes medical exemptions), they are Any minus *Medical
    Exemption* (floored at 0; Any itself when the state has no medical figure), so medical
-   exemptions are not counted as nonmedical. An earlier version of the pipeline used *Any
-   Exemption* throughout (a text-filter error in `analysis/00_explore_data.py`); this is fixed.
+   exemptions are not counted as nonmedical.
    They affect only the imputed sensitivity analysis.
 2. **A blank imported count is treated as 0 by the pipeline.** `imported` shows that 0, and
    `imports_reported_or_assumed_zero` says whether it was `reported` or `assumed_zero`. Of the
@@ -2701,7 +2700,7 @@ Origin of each imputed field (county-years):
    (school years {
     slc_years
 } only; other years use that state's latest value), and the
-   `_is_imputed` flag was not saved. It has {
+   `_is_imputed` flag marks the filled values. It has {
     n_null_fips
 } rows with a blank FIPS: rows that are not a
    single county (regions, state-level rows, school districts) are not written. The outbreak analysis datasets are

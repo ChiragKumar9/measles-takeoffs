@@ -28,11 +28,14 @@ mode):
 has no header row and is pipe-delimited; the file list of the 2024-25 release
 is at https://nces.ed.gov/ccd/files.asp).
 
-usage: uv run analysis/read_ccd_enrollment.py --raw-dir DIR
+usage: uv run analysis/read_ccd_enrollment.py --raw-dir DIR [--download] [--out-dir DIR]
+--download fetches the five zip files above into DIR first (those not there yet) and unzips them.
 """
 
 import argparse
 import os
+import urllib.request
+import zipfile
 
 import polars as pl
 
@@ -89,13 +92,51 @@ def kindergarten_counts(path, key):
     )
 
 
+RAW_URLS = [
+    "https://nces.ed.gov/ccd/Data/zip/ccd_sch_029_2425_w_1a_073025.zip",
+    "https://nces.ed.gov/ccd/Data/zip/ccd_sch_052_2425_l_1a_073025.zip",
+    "https://nces.ed.gov/ccd/Data/zip/ccd_lea_029_2425_w_1a_073025.zip",
+    "https://nces.ed.gov/ccd/Data/zip/ccd_lea_052_2425_l_1a_073025.zip",
+    "https://nces.ed.gov/programs/edge/data/EDGE_GEOCODE_PUBLICSCH_2425.zip",
+]
+
+
+def download_raw(raw_dir, urls=RAW_URLS):
+    """Download each zip of `urls` that is not in `raw_dir` yet and unzip its
+    CSV and TXT files there (the SAS files are not needed)."""
+    os.makedirs(raw_dir, exist_ok=True)
+    for url in urls:
+        path = os.path.join(raw_dir, os.path.basename(url))
+        if not os.path.exists(path):
+            print(f"downloading {url}")
+            urllib.request.urlretrieve(url, path + ".part")
+            os.replace(path + ".part", path)
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.lower().endswith((".csv", ".txt")):
+                    archive.extract(name, raw_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=(__doc__ or "").split("\n\n")[0]
     )
     parser.add_argument("--raw-dir", required=True)
+    parser.add_argument(
+        "--download",
+        action="store_true",
+        help="download and unzip the raw files of the docstring into --raw-dir first",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=data_dir,
+        help="where to write the two output files (default: data/; use another folder to check a rebuild)",
+    )
     args = parser.parse_args()
     raw = args.raw_dir
+    os.makedirs(args.out_dir, exist_ok=True)
+    if args.download:
+        download_raw(raw)
 
     edge = pl.read_csv(
         os.path.join(raw, "EDGE_GEOCODE_PUBLICSCH_2425.TXT"),
@@ -149,8 +190,10 @@ def main():
         .sort("leaid")
     )
     assert not districts["leaid"].is_duplicated().any()
-    schools.write_csv(os.path.join(data_dir, "ccd_2024_25_schools.csv"))
-    districts.write_csv(os.path.join(data_dir, "ccd_2024_25_districts.csv"))
+    schools.write_csv(os.path.join(args.out_dir, "ccd_2024_25_schools.csv"))
+    districts.write_csv(
+        os.path.join(args.out_dir, "ccd_2024_25_districts.csv")
+    )
     print(
         f"{schools.height} schools ({schools['kg_count'].is_not_null().sum()} "
         f"with a kindergarten count, {(schools['kg_offered'] == 'No').sum()} "

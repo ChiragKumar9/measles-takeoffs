@@ -7,7 +7,7 @@ per subset: the county-years with a recorded number of imports
 (figure_supplemental_sample_subsets_known_imports), and those whose coverage is
 the MMR coverage, not the all-vaccine coverage
 (figure_supplemental_sample_subsets_mmr_coverage_only). The fits are All
-covariates. Panel a is new: the share of the county-years and of the cases of
+covariates. Panel a shows the share of the county-years and of the cases of
 each period that are in the subset (outbreak_size.data_share_panel).
 
 The % change per 1pp of b is averaged over all the county-years of

@@ -318,11 +318,9 @@ if __name__ == "__main__":
     # own South Carolina data), so it is left out of the expected imports too
     # The expected annual imports are those of the posterior that serves the
     # projections: the projection rows of one validation year (the posterior
-    # of all years of data, through 2025), one row per county. (This used to
-    # sort the projection rows of every validation year by the year of their
-    # vaccination data and take the first of each county; rows of equal year
-    # have no defined order, so a county could get the posterior of an earlier
-    # validation year, which uses fewer years of data.)
+    # of all years of data, through 2025), one row per county. One validation
+    # year is used so that every county has exactly one row; mixing validation
+    # years would give some counties a posterior fit on fewer years of data.
     count_imports = import_df.filter(
         (pl.col("type") == "projection")
         & (pl.col("validation_year") == IMPORT_CONDITIONING_VALIDATION_YEAR)

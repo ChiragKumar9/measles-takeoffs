@@ -12,6 +12,10 @@ from jax.random import PRNGKey, fold_in
 from numpyro.infer import Predictive, init_to_median
 
 from outbreak_size import adjacency
+from outbreak_size.car_noncentered import (
+    require_fit_units,
+    use_saved_spatial_field,
+)
 from outbreak_size.case_assignments import place_activity
 from outbreak_size.censoring import (
     ACTIVE,
@@ -31,9 +35,7 @@ from outbreak_size.headline_models import (
 )
 from outbreak_size.model_designs import (
     design_model,
-    record_file_name,
     training_years,
-    write_record,
 )
 from outbreak_size.model_inputs import (
     IV_COLUMNS,
@@ -89,22 +91,17 @@ PART_YEAR = params["part_year"]
 # the first outbreak year projected: the fit has seen the cases through 2026
 FIRST_PROJECTION_YEAR = 2027
 LAST_PROJECTION_YEAR = 2030
-# the design (covariates, spatial term, pooling, training window) fitted here, for script 11
-MODEL_RECORD_FILE = os.path.join(
-    output_dir, record_file_name(GLOBALS_PRIOR_SD)
-)
 
 if __name__ == "__main__":
-    # the model: the headline statistical model, as the user chose it
-    # (06b_choose_headline_models.py), with the years it is trained on
+    # the model: the headline statistical model, as chosen by
+    # 06b_choose_headline_models.py, with the years it is trained on
     headline = read_headline_models(
-        os.path.join(output_dir, HEADLINE_FILE_NAME), fig_dir="figures"
+        os.path.join(output_dir, HEADLINE_FILE_NAME)
     )
     design = headline.statistical
     years = training_years(design.start_year, FIRST_PROJECTION_YEAR)
     print(f"Headline statistical model:\n  {design.name}")
     print(f"  trained on {years[0]}-{years[-1]}")
-    print(f"  chosen on {headline.chosen_on}: {headline.rationale}")
 
     # read the projection rows of the first projected year (the baseline
     # scenario's: its predictions are the first year's projection, so no
@@ -231,8 +228,10 @@ if __name__ == "__main__":
         },
     )
 
+    # the units of the fit, in the order of the spatial field of its draws
+    fit_units = df["fips"].unique(maintain_order=True).to_list()
     adjacency_matrix = adjacency.assemble_adjacency_matrix(
-        adjacency_data, df["fips"].unique(maintain_order=True).to_list()
+        adjacency_data, fit_units
     )
 
     build_model = lambda non_centered_car: design_model(
@@ -295,17 +294,12 @@ if __name__ == "__main__":
         ),
         posterior_samples,
     )
-    # the design these draws belong to, for script 11
-    write_record(
-        MODEL_RECORD_FILE,
-        design,
-        years,
-        dict(rationale=headline.rationale, chosen_on=headline.chosen_on),
-    )
 
-    # the form of the CAR field that was kept (the white noise of the
-    # non-centred form, or the field itself); the models that predict from the
-    # draws must be built the same way
+    # the models that predict from the draws are built centred, on the field
+    # that was fitted: the white noise of a non-centred fit is dropped, as a
+    # model built in another process would turn it into another field
+    # (car_noncentered.use_saved_spatial_field)
+    posterior_samples = use_saved_spatial_field(posterior_samples)
     fitted_non_centered = "raw_spatial_effect_decentered" in posterior_samples
 
     feature_cols = [
@@ -354,6 +348,11 @@ if __name__ == "__main__":
             )
 
             combined = stack_rows(train, proj_df, cases_as_int=True)
+            require_fit_units(
+                combined["fips"].unique(maintain_order=True).to_list(),
+                fit_units,
+                f"07 {scenario} {future_year}",
+            )
 
             require_no_nulls(
                 combined,

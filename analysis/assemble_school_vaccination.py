@@ -223,7 +223,7 @@ chen_bento, copied_checks = sv.flag_copied_years(
     cfg["copied_year_min_schools"],
 )
 
-# 8 (before the flags). The enrollment basis of each state (is the enrollment
+# 7. The enrollment basis of each state (is the enrollment
 # the denominator of the rate?) is measured on the two sources as they are here
 # (cfg["enrollment_basis_test"]), and used by the flags below. A state whose
 # basis differs from the last run's diagnostic is reported: the basis decides
@@ -250,7 +250,9 @@ cfg = {
 
 
 def assemble():
-    """Steps 7 and 8: source selection, borrowed enrollment, inherited types, flags, the two files."""
+    """Step 8: source selection, borrowed enrollment, inherited school types
+    and the flags; returns the school file, the county file and the
+    diagnostics (step 9, the county MMR QC flag, follows below)."""
     selected, choice = sv.select_sources(chen_bento, wapo, state_files, cfg)
     selected, borrowed = sv.borrow_enrollment(selected, chen_bento, cfg)
     selected = sv.inherit_school_types(selected, wapo, cfg)
@@ -265,7 +267,7 @@ def assemble():
 
 
 schools, county_table, borrowed, selected, choice = assemble()
-# 9. the county MMR QC flag of panel d: the mean school rate within school_mean_qc_max_gap_pp of the county MMR of the same school year
+# 9. the county MMR QC flag of the county file: the mean school rate within school_mean_qc_max_gap_pp of the county MMR of the same school year
 # (processed_vaccinations_data.csv labels a school year by its start year); an imputed county MMR makes the flag empty
 county_mmr = pl.read_csv(
     os.path.join(data_dir, "processed_vaccinations_data.csv"),

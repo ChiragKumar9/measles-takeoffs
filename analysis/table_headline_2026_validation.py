@@ -1,7 +1,7 @@
 """
 The headline models on 2026: a prospective validation of the model of script 07
 (the headline statistical model, chosen with 06b_choose_headline_models.py),
-trained on its window of 2019-2025 by `06_rolling_validation.py
+trained on its own window (from its start year to 2025) by `06_rolling_validation.py
 --headline-2026`, and of the headline mechanistic model of its window.
 
 The model is scored as in table_model_performance_validation.py (the same
@@ -19,10 +19,8 @@ sampling of the places of
 the year, as one year has no other year to vary (`--replicates` for fewer than
 1000, for a quick look).
 
-The table is written to figures/table_supplemental_headline_2026_validation.csv.
-It is printed twice: for all the places and without Hudspeth County, Texas
-(its cases are printed; no source for their setting is cited here), which is one
-place with a large share of the cases of the year.
+The table is written to figures/table_supplemental_headline_2026_validation.csv,
+for all the places.
 
 Run after 06b_choose_headline_models.py, 06_rolling_validation.py
 --headline-2026 and after 00, 01 (the cases of 2026 are in their _with_2026
@@ -46,20 +44,26 @@ from outbreak_size.county_scores import (
     CONDITIONS,
     ScoreBook,
     copy_score,
+    flagged_counts,
     subset_score,
 )
 from outbreak_size.event_scores import (
     import_count_moments,
     mechanistic_event_scores,
+    mechanistic_outbreak_event_scores,
     statistical_event_scores,
 )
 from outbreak_size.flag_discordance import COVARIATES
+from outbreak_size.future_seeding import (
+    county_scoring_seeding,
+    county_worlds,
+    world_cases,
+)
 from outbreak_size.headline_models import (
     HEADLINE_FILE_NAME,
     read_headline_models,
 )
-from outbreak_size.importation import expected_case_draws, total_case_draws
-from outbreak_size.mechanistic import ranking_order
+from outbreak_size.importation import expected_case_draws
 from outbreak_size.model_designs import (
     statistical_model_name,
     training_years,
@@ -93,8 +97,6 @@ output_dir = "outputs"
 fig_dir = "figures"
 
 YEAR = 2026
-# Hudspeth County, Texas: one place with a large share of the cases of 2026
-HUDSPETH_FIPS = "48229"
 
 with open("params.yml", "r") as f:
     params = yaml.safe_load(f)
@@ -119,13 +121,20 @@ if __name__ == "__main__":
         default=1000,
         help="bootstrap replicates of the intervals (fewer for a quick look)",
     )
+    parser.add_argument(
+        "--bootstrap-models",
+        nargs="+",
+        default=None,
+        help="the models that get an interval of the bootstrap; the other "
+        "models have their scores and no interval (NaN)",
+    )
     args = parser.parse_args()
     VARIANT_SUFFIX = variant_file_suffix(args.likelihood, args.covariate_scale)
 
-    # the headline models, as the user chose them (06b_choose_headline_models.py)
+    # the headline models, as 06b_choose_headline_models.py selected them,
     # and the years each is trained on before 2026
     headline = read_headline_models(
-        os.path.join(output_dir, HEADLINE_FILE_NAME), fig_dir=fig_dir
+        os.path.join(output_dir, HEADLINE_FILE_NAME)
     )
     design = headline.statistical
     years = training_years(design.start_year, YEAR)
@@ -194,10 +203,9 @@ if __name__ == "__main__":
         expected_importations_samples=pl.Series(count_samples),
     )
 
-    # the places of 2026 and the imports drawn for them (as for every year
-    # of the table script)
-    places, keep, import_draws = validation_year_rows(
-        YEAR, output_dir, import_df, analysis, params["seed"], list(COVARIATES)
+    # the places of 2026
+    places, keep = validation_year_rows(
+        YEAR, output_dir, import_df, analysis, list(COVARIATES)
     )
     observed_in_rows = int(places["cases"].sum())
     observed_in_files = int(
@@ -239,27 +247,56 @@ if __name__ == "__main__":
         keep,
         "2026 fold draws",
     )
-    draws_all = total_case_draws(samples, import_draws)
-    # the expected imports and the probability of an import of the places in
-    # each draw (the rates the imports above were drawn from): the risk score
-    # and the forecast of the cases including imports are the expected cases,
-    # not the mean of the simulated cases
-    expected_imports = np.vstack(
-        places["expected_importations_samples"].to_numpy()
-    ).T.astype(np.float32)
-    import_probability = np.vstack(
-        places["importation_probability_samples"].to_numpy()
-    ).T.astype(np.float32)
+    # the seeding of 2026 (outbreak_size.future_seeding): the imports and the
+    # places with cases per import of the year, the places beyond the imports
+    # placed by the local risk of the model (the outbreak size it predicts for
+    # the place), as the national totals of 2026 are seeded; the importation
+    # draws of the places are those of script 08
+    raw_expected_imports = np.vstack(
+        list(places["expected_importations_samples"].to_numpy())
+    ).T
+    raw_probability = np.vstack(
+        list(places["importation_probability_samples"].to_numpy())
+    ).T
+
+    def seed_2026(mean_outbreak_size):
+        """(probability that each place is seeded, expected imports,
+        seeded, imports) of 2026 for a model with this expected outbreak
+        size per place: the world is drawn from the seed and the year (the
+        imports are the same for every model)."""
+        probability, expected_imports = county_scoring_seeding(
+            YEAR,
+            raw_probability,
+            raw_expected_imports,
+            data_dir,
+            params["future_seeding"],
+            params["seed"],
+            risk=mean_outbreak_size,
+        )
+        seeded, imports = county_worlds(
+            probability, expected_imports, params["seed"], YEAR
+        )
+        return probability, expected_imports, seeded, imports
+
+    # the draws of all the cases of the places in the simulated worlds, the
+    # risk score and the forecast of the cases including imports are the
+    # expected cases, not the mean of the simulated cases
+    mean_statistical = np.asarray(jnp.mean(samples, axis=0))
+    probability, expected_imports, seeded, imports = seed_2026(
+        mean_statistical
+    )
+    draws_all = world_cases(samples, seeded, imports)[1]
     expected_cases = expected_case_draws(
-        samples, import_probability, expected_imports
+        samples, probability, expected_imports
     ).mean(axis=0)
     # the levels of 5+ cases and more are ranked by the probability of the
     # level (outbreak_size.event_scores)
     cases_score, outbreak_score = statistical_event_scores(
         samples,
+        probability,
         expected_imports,
         expected_cases,
-        np.asarray(jnp.mean(samples, axis=0)),
+        mean_statistical,
     )
 
     mechanistic_file = load_samples(
@@ -277,29 +314,32 @@ if __name__ == "__main__":
     mechanistic_coverage = keep_rows(
         mechanistic_file["coverage"], keep, "mechanistic coverage"
     )[0]
-    mechanistic_score = -np.asarray(
-        ranking_order(
-            np.asarray(mechanistic_mean), np.asarray(mechanistic_coverage)
-        ),
-        dtype=float,
+    mechanistic_score = mechanistic_outbreak_event_scores(
+        np.asarray(mechanistic_mean, dtype=float),
+        np.asarray(mechanistic_coverage, dtype=float),
     )
-    mechanistic_draws_all = total_case_draws(mechanistic_samples, import_draws)
+    mean_2026 = np.asarray(mechanistic_mean, dtype=float)
+    (
+        mechanistic_probability,
+        mechanistic_imports_expected,
+        mechanistic_seeded,
+        mechanistic_imports,
+    ) = seed_2026(mean_2026)
+    mechanistic_draws_all = world_cases(
+        mechanistic_samples, mechanistic_seeded, mechanistic_imports
+    )[1]
     mechanistic_expected_cases = expected_case_draws(
-        mechanistic_samples, import_probability, expected_imports
+        mechanistic_samples,
+        mechanistic_probability,
+        mechanistic_imports_expected,
     ).mean(axis=0)
     mechanistic_cases_score = mechanistic_event_scores(
-        np.asarray(
-            keep_rows(
-                mechanistic_file["mean_limited_to_population"],
-                keep,
-                "mechanistic mean limited to the population",
-            )[0],
-            dtype=float,
+        mean_2026,
+        import_count_moments(
+            mechanistic_probability, mechanistic_imports_expected
         ),
-        import_count_moments(expected_imports),
         mechanistic_expected_cases,
     )
-
     prior_cases = prior_cases_score(
         case_history,
         places.select(
@@ -311,8 +351,11 @@ if __name__ == "__main__":
     )
     coverage_score = -np.asarray(mechanistic_coverage, dtype=float)
     population_score = places["pop"].to_numpy().astype(float)
+    # the expected imports are the same for every model of the seeding
     import_score = np.asarray(expected_imports, dtype=float).mean(axis=0)
     gc.collect()
+
+    flagged = {}  # the places each model flags in the year (flagged_counts), set by score
 
     def score(place_mask):
         """The table of the models on the places of `place_mask`."""
@@ -382,13 +425,14 @@ if __name__ == "__main__":
             IMPORT_MODEL_NAME,
             import_score,
             import_score,
-            draws_all=import_draws,
+            draws_all=imports,
             forecast_all=import_score,
         )
         # the row of the average over the years is the year itself here
         yearly = scores.table().filter(
             pl.col("Evaluation year").cast(pl.String) != "2021-2025"
         )
+        flagged["table"] = flagged_counts(yearly)
         # the scores of the year with the interval of the bootstrap of the
         # places, as S1 has it for 2021-2025 (summary_scores)
         window_columns = [window_column(level) for level in window_all]
@@ -421,7 +465,12 @@ if __name__ == "__main__":
             scores.place_values, {YEAR: mask_introduced}, CONDITIONS
         )
         table = single_year_summary(
-            YEAR, place_table, value_table, args.replicates, params["seed"]
+            YEAR,
+            place_table,
+            value_table,
+            args.replicates,
+            params["seed"],
+            args.bootstrap_models,
         ).with_columns(pl.col(pl.Float64).round(4))
         # the means of the summary are the scores of the year itself
         checked, worst = check_means(table, yearly, {str(YEAR): [YEAR]})
@@ -443,23 +492,14 @@ if __name__ == "__main__":
     with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=250):
         print(means(table_all))
 
-    without_hudspeth = (places["fips"] != HUDSPETH_FIPS).to_numpy()
-    print(
-        f"\nWithout Hudspeth County, TX ({int((~without_hudspeth).sum())} place; "
-        f"{int(true[~without_hudspeth].sum())} of the {int(true.sum())} cases):"
-    )
-    table_without = score(without_hudspeth)
-    with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=250):
-        print(means(table_without))
-
     out_path = os.path.join(
         fig_dir, "table_supplemental_headline_2026_validation.csv"
     )
-    pl.concat(
-        [
-            table_all.with_columns(places=pl.lit("all places")),
-            table_without.with_columns(places=pl.lit("without Hudspeth")),
-        ],
-        how="diagonal_relaxed",
-    ).write_csv(out_path)
+    table_all.write_csv(out_path)
     print(f"\nSaved {out_path}")
+    # the places each model flags in 2026 (a tie across the cutoff is left out)
+    flagged_path = os.path.join(
+        fig_dir, "table_supplemental_places_flagged_2026.csv"
+    )
+    flagged["table"].write_csv(flagged_path)
+    print(f"Saved {flagged_path}")

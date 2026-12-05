@@ -164,7 +164,7 @@ def test_imports_are_known_only_when_every_row_of_the_county_year_has_a_count():
         ]
     )
     assert out["imports_known"].to_list() == [False, True, True, False]
-    # the imported column itself is as before
+    # the imported column sums the recorded counts; a missing count adds 0
     assert out["imported"].to_list() == [0, 0, 2, 2]
 
 

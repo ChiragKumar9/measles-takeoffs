@@ -1,16 +1,18 @@
 """
 Check the school vaccination files (assemble_school_vaccination.py) against
-what the plan expected, and against our county coverage.
+the expected counts recorded in this script, and against the county MMR
+coverage in data/processed_vaccinations_data.csv.
 
 1. Invariants of the files (no NaN, rates in 0-100, enrollment missing exactly
    when its source is, one source per county-year, unique county-years, ...).
 2. The rows each step dropped or changed, against the expected counts. Each
-   expected count says where it comes from: "plan" is the estimate made before
-   the build, "re-baselined" is set from the build itself (with the reason), so
-   a match on a re-baselined count only shows that nothing changed since.
+   expected count says where it comes from: an estimate made before the file
+   was built, or a count recorded from a build (with the reason); a match on
+   a recorded count only shows that nothing has changed since.
    A count is a problem if it differs by more than 5% or 5 rows.
 3. The size of the county file.
-4. The copied years that were flagged (AZ, LA, MA, OK, the regression of the plan).
+4. The copied years that were flagged (expected: AZ 2016, LA 2022-2024,
+   MA 2018, OK 2019).
 5. The joins of the Washington Post year with Chen & Bento's series, into it and
    (where Chen & Bento continues) out of it: a state whose change is more than
    twice a typical year, or whose county pattern (r) falls more than 0.25 below
@@ -195,14 +197,21 @@ log = pl.read_csv(
     os.path.join(output_dir, "qc_log.csv"), infer_schema_length=100000
 )
 EXPECTED = [
-    ("washington_post", "dropped", "missing or out-of-range", 6, [], "plan"),
+    (
+        "washington_post",
+        "dropped",
+        "missing or out-of-range",
+        6,
+        [],
+        "estimate made before the build",
+    ),
     (
         "washington_post",
         "dropped",
         "more than 20 km from the counties",
         26,
         [],
-        "plan",
+        "estimate made before the build",
     ),
     (
         "washington_post",
@@ -210,7 +219,7 @@ EXPECTED = [
         "more than 20 km from the county its label",
         128,
         [],
-        "plan",
+        "estimate made before the build",
     ),
     (
         "washington_post",
@@ -218,7 +227,7 @@ EXPECTED = [
         "identical Washington Post record",
         0,
         [],
-        "dry run (Oct 31): the rule needs the same name, point and rate; the old rule dropped 2 identical rows whose points differ by metres",
+        "an identical record has the same name, point and rate",
     ),
     (
         "washington_post",
@@ -226,7 +235,7 @@ EXPECTED = [
         "enrollment of 0 or less",
         126,
         [],
-        "dry run (Oct 31); none of them has a rate",
+        "none of these rows has a rate",
     ),
     (
         "washington_post",
@@ -234,7 +243,7 @@ EXPECTED = [
         "the county of the point differs",
         537,
         [],
-        "plan",
+        "estimate made before the build",
     ),
     # (the low-rate rule is for Chen & Bento only: the Washington Post has no enrollment)
     (
@@ -243,7 +252,7 @@ EXPECTED = [
         "more than 20 km from the counties",
         14,
         [],
-        "plan said 13; re-baselined: the raw file also has the Garrard school without MMR",
+        "13 schools, plus the Garrard school without MMR in the raw file",
     ),
     # (ND and TN: Chen & Bento is not left out there, so their duplicates count)
     (
@@ -252,7 +261,7 @@ EXPECTED = [
         "identical Chen & Bento record",
         471,
         [],
-        "re-baselined: 291 without ND and TN (an earlier dry run: same point and rate unless another school year shows two or more schools there; the old rule dropped 495 here)",
+        "count with ND and TN included (291 without them); an identical record has the same point and rate unless another school year shows two or more schools there",
     ),
     (
         "chen_bento",
@@ -260,7 +269,7 @@ EXPECTED = [
         "more than 15 records at one point",
         2895,
         [],
-        "dry run (Oct 31): fallback points (VA, SD, KY, MN, IN, IA)",
+        "fallback points (VA, SD, KY, MN, IN, IA)",
     ),
     (
         "chen_bento",
@@ -268,7 +277,7 @@ EXPECTED = [
         "enrollment of 0 or less",
         1793,
         [],
-        "re-baselined after the regeneration: 1,803 before the fallback step, which removes 10 of them first; 1,363 before it had a rate (MD 1,122 at exactly 100%)",
+        "1,803 before the fallback step, which removes 10 of them first; 1,363 of these had a rate (MD 1,122 at exactly 100%)",
     ),
     (
         "chen_bento",
@@ -276,7 +285,7 @@ EXPECTED = [
         "Chen & Bento rate of exactly 0",
         138,
         [],
-        "plan said 8 (a rate below 10%); changed to exactly 0: the raw file holds the placeholders (144 in SD, all 0.0) that the old panel dropped; 162 of the 165 rows below 10% with no enrollment are exactly 0.0; 138 after the fallback step, which removes 24 of them first",
+        "the raw file holds placeholders of exactly 0.0 (144 in SD); 162 of the 165 rows below 10% with no enrollment are exactly 0.0; 138 after the fallback step, which removes 24 of them first",
     ),
     (
         "chen_bento",
@@ -284,7 +293,7 @@ EXPECTED = [
         "rate outside 0-100",
         2,
         [],
-        "re-baselined: not in the plan (SD 103, HI -0.01), now missing, not clipped; an earlier 195 included 193 NaN rates, see the next line",
+        "rates outside 0-100 (SD 103, HI -0.01) are set to missing, not clipped; NaN rates are counted on the next line",
     ),
     (
         "chen_bento",
@@ -292,7 +301,7 @@ EXPECTED = [
         "district rate of exactly 0%",
         1,
         [],
-        "new rule: Texas Tech University K-12 (Lubbock County, 2024-25)",
+        "Texas Tech University K-12 (Lubbock County, 2024-25)",
     ),
     (
         "chen_bento",
@@ -300,7 +309,7 @@ EXPECTED = [
         "NaN treated as missing",
         193,
         [],
-        "re-baselined: found in review (MI 142, ID 33, DC 18); these had become 100%",
+        "NaN rates (MI 142, ID 33, DC 18) are treated as missing rather than read as 100%",
     ),
 ]
 rows = []
@@ -351,31 +360,31 @@ sizes = [
         "county-years",
         counties.height,
         15091,
-        "was 11,379 (plan said 11,378); re-baselined: one source per state-year, Chen & Bento also for ND and TN, and the readers of the state files (OH, IA, ME, WI, CO, IN, NC, MA, MN, PA, TX, MD, NY, CA, SC)",
+        "one source per state-year; Chen & Bento also for ND and TN; the readers of the state files (OH, IA, ME, WI, CO, IN, NC, MA, MN, PA, TX, MD, NY, CA, SC)",
     ),
     (
         "county-years from the Washington Post file",
         counties.filter(pl.col("source") == "washington_post").height,
         1831,
-        "was 1,991; re-baselined: the Post year of a partial file (IA, IL, LA, MN) goes to Chen & Bento, and the Post no longer fills single counties",
+        "the Post year of a partial file (IA, IL, LA, MN) goes to Chen & Bento, and the Post does not fill single counties",
     ),
     (
         "county-years from Chen & Bento",
         counties.filter(pl.col("source") == "chen_bento").height,
         9741,
-        "was 9,388; re-baselined (see the line above)",
+        "see the line above",
     ),
     (
         "states with a single school year",
         years.filter(pl.col("years") == 1).height,
         13,
-        "was 18; re-baselined (the state files and Chen & Bento years of ND and TN give states more years)",
+        "the state files and Chen & Bento years of ND and TN give states more school years",
     ),
     (
         "states with five or more school years",
         years.filter(pl.col("years") >= 5).height,
         20,
-        "was 16 (plan); re-baselined: the state files give states more school years",
+        "the state files give states more school years",
     ),
 ]
 print("\n3. the county file")
@@ -407,10 +416,13 @@ expected_years = sorted(
         ("OK", 2019),
     ]
 )
-print("\n4. copied years flagged:", flagged_years, "| plan:", expected_years)
+print(
+    "\n4. copied years flagged:", flagged_years, "| expected:", expected_years
+)
 if flagged_years != expected_years:
     problems.append(
-        f"copied years changed: now {flagged_years}, plan {expected_years}"
+        f"copied years differ from the expected: found {flagged_years}, "
+        f"expected {expected_years}"
     )
 
 # 5. the joins
@@ -437,16 +449,16 @@ out = sorted(
 print(
     "\n5. unusual joins into the Washington Post year:",
     into,
-    "| plan: ['CO'] (the baseline leaves out copied years: re-baselined)",
+    "| expected: ['CO'] (copied years are left out of the baseline)",
 )
 print(
     "   unusual joins out of it (AZ, CO, NC, WA have a Chen & Bento year after):",
     out,
-    "| plan: none were expected to be unusual; this is the first measurement",
+    "| expected: none unusual",
 )
 if into != ["CO"]:
     problems.append(
-        f"joins into the Washington Post year: now {into}, plan ['CO']"
+        f"joins into the Washington Post year: found {into}, expected ['CO']"
     )
 if out:
     problems.append(

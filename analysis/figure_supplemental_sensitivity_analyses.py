@@ -25,7 +25,8 @@ from outbreak_size.model_colors import (
 )
 from outbreak_size.outbreak_clusters import (
     CLUSTER_NAMES,
-    CLUSTER_TAGS,
+    LEAVE_OUT_TAGS,
+    OMIT_2025_NAME,
     cluster_seeds_2025,
     drop_places_of_year,
     outbreak_cases_all_counties,
@@ -671,7 +672,7 @@ def plot_leave_one_cluster_out(df, leave_out, fig, ax):
     fits = [("All places", "", period_rows)] + [
         (
             f"Without\n{name}",
-            f"_leave_out_{CLUSTER_TAGS[name]}",
+            f"_leave_out_{LEAVE_OUT_TAGS[name]}",
             drop_places_of_year(period_rows, places, 2025),
         )
         for name, places in leave_out.items()
@@ -731,7 +732,7 @@ def plot_leave_one_cluster_out(df, leave_out, fig, ax):
         rotation_mode="anchor",
     )
     ax.set_xlim(-0.4, len(fits) - 0.6)
-    ax.set_ylabel(effect_label())
+    ax.set_ylabel(effect_label() + ", 2021-2025")
 
 
 if __name__ == "__main__":
@@ -878,6 +879,8 @@ if __name__ == "__main__":
         )
         for name in CLUSTER_NAMES
     }
+    # the fit without the whole of 2025: every place of the year left out
+    leave_out[OMIT_2025_NAME] = df["fips"].unique().to_list()
     ax[1, 2].text(  # type: ignore
         -0.25,
         1.08,

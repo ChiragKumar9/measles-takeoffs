@@ -448,7 +448,7 @@ def test_the_same_counties_without_a_ban_keep_their_exemptions_rising(
     )
 
 
-def test_a_ban_state_still_lowers_exemptions_in_the_improvement_scenarios(
+def test_a_ban_state_lowers_exemptions_in_the_improvement_scenarios(
     ban_projections,
 ):
     # a flat rate of 2 falls a point a year under universal improvement
@@ -509,14 +509,8 @@ def test_the_policy_scenarios_script_has_no_list_of_ban_states_of_its_own():
     )
     with open(script) as f:
         tree = ast.parse(f.read())
-    imported = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        and node.module == "outbreak_size.interventions"
-        for alias in node.names
-    }
-    assert "STATES_WITH_BANS" in imported
+    # (the script no longer builds the interventions that remove bans, so it does
+    # not import interventions.STATES_WITH_BANS any more)
     assigned = {
         target.id
         for node in ast.walk(tree)
@@ -550,5 +544,5 @@ def test_a_listed_state_is_held_whatever_its_name():
         pytest.approx(0.0)
     )
     assert value(held, "baseline", "OH2", 2030, NME) == pytest.approx(3.0)
-    # and New York, not listed, is as it was
+    # and New York, not listed, follows the ordinary rule
     assert value(held, "baseline", "NY2", 2027, NME) == pytest.approx(4.0)

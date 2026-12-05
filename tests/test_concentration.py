@@ -7,19 +7,31 @@ from outbreak_size.concentration import (
     BAND,
     GRID,
     average_over_years,
-    cumulative_share,
     observed_curve,
     self_ranked_curves,
+    share_below,
     top_share,
     world_band,
 )
 
 
-def test_the_share_of_the_cases_at_or_below_a_percentile():
-    percentiles = [0.0, 50.0, 100.0]
-    cases = [0, 0, 10]
-    grid = np.array([-1.0, 0.0, 49.0, 50.0, 99.9, 100.0])
-    assert cumulative_share(percentiles, cases, grid).tolist() == [
+def test_the_share_of_the_cases_below_a_percentile_is_the_mirror_of_the_top_share():
+    # 3 places with 2, 3 and 5 cases: the top x% of 3 places are the ceil(3x/100)
+    # places with the most cases: 0% none, 20% and 40% one (5 of 10), 60% and 80% two
+    # (8 of 10), 100% all; the share below the percentile g is that of the top 100 - g
+    grid = np.array([0.0, 20.0, 40.0, 60.0, 80.0, 100.0])
+    curve = share_below([2, 3, 5], grid)
+    assert curve.tolist() == [0.0, 0.0, 20.0, 20.0, 50.0, 100.0]
+    assert top_share(curve, grid).tolist() == [
+        0.0,
+        50.0,
+        80.0,
+        80.0,
+        100.0,
+        100.0,
+    ]
+    # one place holds all the cases: it is the top of every x above 0
+    assert share_below([0, 0, 9], grid).tolist() == [
         0.0,
         0.0,
         0.0,
@@ -27,65 +39,109 @@ def test_the_share_of_the_cases_at_or_below_a_percentile():
         0.0,
         100.0,
     ]
-    cases = [2, 3, 5]
-    assert cumulative_share(percentiles, cases, grid).tolist() == [
-        0.0,
-        20.0,
-        20.0,
-        50.0,
-        50.0,
-        100.0,
-    ]
 
 
-def test_places_with_the_same_percentile_are_all_in_or_all_out():
-    # the places 0 and 1 are tied: the order they come in changes nothing
-    percentiles = np.array([10.0, 10.0, 90.0])
-    grid = np.array([9.0, 10.0, 89.0, 90.0])
-    one = cumulative_share(percentiles, [5, 1, 4], grid)
-    other = cumulative_share(percentiles[::-1], [4, 1, 5], grid)
-    assert one.tolist() == [0.0, 60.0, 60.0, 100.0]
+def test_places_with_the_same_cases_come_in_any_order_and_are_neither_all_in_nor_all_out():
+    # cases 10, 10, 5: the top 1 place (33%) holds one of the two tied places
+    # (10 of 25 = 40%), the top 2 (67%) both (80%): the tie is split, not left out
+    grid = np.array([0.0, 40.0, 70.0, 100.0])
+    one = share_below([10, 10, 5], grid)
+    other = share_below([5, 10, 10], grid)
+    assert one.tolist() == [0.0, 20.0, 60.0, 100.0]
     assert other.tolist() == one.tolist()
 
 
+def test_a_step_for_each_place_whatever_the_ties():
+    # 4 places of 5, 5, 1, 1 cases: the highest x% of 4 places are the ceil(4x/100)
+    # largest counts: 25% -> 5/12, 50% -> 10/12, 75% -> 11/12, 100% -> all
+    grid = GRID
+    top = top_share(share_below([5, 5, 1, 1], grid), grid)
+    assert top[250] == pytest.approx(100 * 5 / 12)
+    assert top[500] == pytest.approx(100 * 10 / 12)
+    assert top[750] == pytest.approx(100 * 11 / 12)
+    assert top[1000] == pytest.approx(100.0)
+    # the curve is flat between the steps: 25.1% to 50% hold the top 2 places
+    assert top[251] == pytest.approx(100 * 10 / 12)
+    assert top[251] == top[500]
+
+
 def test_no_cases_gives_a_curve_of_zeros():
-    assert cumulative_share([1.0, 2.0], [0, 0]).tolist() == [0.0] * len(GRID)
+    assert share_below([0, 0]).tolist() == [0.0] * len(GRID)
 
 
 # --- simulated worlds ----------------------------------------------------------
 
 
 def test_a_world_ranked_by_its_own_cases_hand_case():
-    # one world of 4 places with 0, 0, 10, 30 cases: ranked by their own cases
-    # (ordinal) the percentiles are 0, 33.3, 66.7, 100 and the curve is the
-    # cumulative share of the 40 cases: 0 up to 66.7 (the place with 10 is at
-    # 66.7: 25%), 100 at 100
-    grid = np.array([0.0, 33.0, 66.7, 100.0])
+    # one world of 4 places with 0, 0, 10, 30 cases: the top 25% of the places is
+    # the place with 30 (75% of the 40 cases), the top 50% adds the 10 (100%): the
+    # share below the percentile g is that of the top 100 - g
+    grid = np.array([0.0, 25.0, 50.0, 75.0, 100.0])
     curve = self_ranked_curves([[0, 0, 10, 30]], grid=grid)[0]
-    assert curve == pytest.approx([0.0, 0.0, 25.0, 100.0])
+    assert curve == pytest.approx([0.0, 0.0, 0.0, 25.0, 100.0])
     # the observed cases are ranked the same way
     assert observed_curve([0, 0, 10, 30], grid=grid) == pytest.approx(curve)
 
 
-def test_among_the_places_with_cases_the_ranking_leaves_out_the_others():
-    # places with 0, 0, 10, 30 cases: only the last two are ranked, at the
-    # percentiles 0 and 100, so the curve is 25% from 0 and 100% at 100
+def test_among_the_places_kept_the_ranking_leaves_out_the_others():
+    # places with 0, 0, 10, 30 cases, the last two kept: the top 50% of them is the
+    # place with 30 (75% of the cases), so the share below the 50th percentile is 25%
     grid = np.array([0.0, 50.0, 100.0])
-    curve = self_ranked_curves([[0, 0, 10, 30]], among_cases=True, grid=grid)[
-        0
-    ]
-    assert curve == pytest.approx([25.0, 25.0, 100.0])
-    # tied places share the average percentile: two places of 5 cases are both
-    # at 25 among themselves (the average rank of the lowest two) with a third
-    # at 100 (10 cases): at 50 the two hold (5 + 5) / 20 = 50% of the cases
-    tied = self_ranked_curves([[5, 5, 10]], among_cases=True, grid=grid)[0]
-    assert tied == pytest.approx([0.0, 50.0, 100.0])
+    curve = self_ranked_curves(
+        [[0, 0, 10, 30]], kept=[[False, False, True, True]], grid=grid
+    )[0]
+    assert curve == pytest.approx([0.0, 25.0, 100.0])
+    # kept places are the same for every world given as one row of places
+    curves = self_ranked_curves(
+        [[0, 0, 10, 30], [5, 0, 10, 30]],
+        kept=[False, False, True, True],
+        grid=grid,
+    )
+    assert curves[0] == pytest.approx(curve) and curves[1] == pytest.approx(
+        curve
+    )
+    # tied places come in any order, with the same cases: cases 10, 10, 5 among
+    # themselves, the top 1 of 3 places (the top 30%) holds 10 of 25 (40%), the
+    # top 2 (the top 60%) 20 of 25 (80%): the tied places are split, not left out
+    grid = np.array([0.0, 40.0, 70.0, 100.0])
+    tied = self_ranked_curves([[10, 10, 5]], grid=grid)[0]
+    assert tied == pytest.approx([0.0, 20.0, 60.0, 100.0])
+    swapped = self_ranked_curves([[5, 10, 10]], grid=grid)[0]
+    assert swapped == pytest.approx(tied)
 
 
-def test_a_world_with_fewer_than_two_places_with_cases_has_no_curve_among_them():
-    curves = self_ranked_curves([[0, 0, 7], [3, 4, 0]], among_cases=True)
-    assert np.isnan(curves[0]).all()  # one place with cases: no ranking
+def test_a_kept_place_without_cases_counts_as_a_place_of_the_ranking():
+    # the introductions: places with 0, 10, 30 cases, all three kept. The top 40%
+    # of 3 places is 2 places holding all the cases, so the share below the 60th
+    # percentile is 0; with the place with 0 left out (2 places) the top 40% is
+    # 1 place with 75% of the cases, and the share below the 60th would be 25.
+    grid = np.array([0.0, 60.0, 100.0])
+    kept = self_ranked_curves(
+        [[0, 10, 30]], kept=[[True, True, True]], grid=grid
+    )[0]
+    left_out = self_ranked_curves(
+        [[0, 10, 30]], kept=[[False, True, True]], grid=grid
+    )[0]
+    assert kept == pytest.approx([0.0, 0.0, 100.0])
+    assert left_out == pytest.approx([0.0, 25.0, 100.0])
+
+
+def test_a_world_with_fewer_than_two_places_ranked_or_no_cases_has_no_curve():
+    cases = np.array([[0, 0, 7], [3, 4, 0], [0, 0, 5]], dtype=float)
+    # kept: the places with cases of each world (world 0 has one: no ranking)
+    curves = self_ranked_curves(cases, kept=cases > 0)
+    assert np.isnan(curves[0]).all()  # one place kept: no ranking
     assert not np.isnan(curves[1]).any()
+    # two places kept, none with cases (world 2: the first two): a curve of 100%
+    # in the top of every x would be no curve, so it is NaN too
+    zero_total = self_ranked_curves(cases, kept=[[True, True, False]] * 3)
+    assert np.isnan(zero_total[0]).all() and np.isnan(zero_total[2]).all()
+    assert not np.isnan(
+        zero_total[1]
+    ).any()  # 3 and 4 cases in the places kept
+    assert not np.isnan(
+        self_ranked_curves(cases)[0]
+    ).any()  # all places: a curve
     # the band leaves the world without a curve out
     median, low, high = world_band(curves)
     assert median == pytest.approx(curves[1])

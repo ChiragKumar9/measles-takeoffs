@@ -5,17 +5,15 @@ projection model of scripts 07 and 11.
 
 A design is a set of covariates, spatial term or not, state-specific
 vaccination coefficients (pooling) or not, and a training window. The table
-script fits and scores all 36 designs; the user chooses one of them as the
+script fits and scores all 36 designs; one of them is chosen as the
 headline model (analysis/06b_choose_headline_models.py, outbreak_size.
 headline_models; select_best_statistical_model gives the one that S2 ranks
 first, as a recommendation to look at), script 07 fits it on the data up to
-2026 and projects with it, and script 11 uses the design 07 recorded
-(write_record, read_record), never the choice file, so that it always matches
-the posterior samples it predicts from.
+2026 and projects with it, and script 11 predicts with the same design from its
+draws.
 """
 
-import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import polars as pl
 
@@ -28,9 +26,9 @@ from outbreak_size.model_inputs import (
 )
 from outbreak_size.model_selection import (
     LARGEST_GAP_COLUMN,
-    MEAN_AUROC_COLUMN,
+    MEAN_GAP_COLUMN,
+    MEAN_SCORE_COLUMN,
     SUMMARY_LABEL,
-    WEIGHTED_GAP_COLUMN,
 )
 
 # the training windows: the years since this one, or (negative) that many
@@ -48,11 +46,12 @@ SET_COLUMNS = {
     "MMR coverage + exemptions": (IV_COLUMNS, []),
     "All covariates": (IV_COLUMNS, REGRESSION_COLUMNS),
 }
-# S2 ranks the models by their event-weighted mean gap from the best of the
-# pool; models tied on it are ordered by these scores of the cases including imports, averaged
-# over 2022-2025 (S1), the first one first, higher first
-TIE_BREAKS = ("AUPRC, 10+ (%)", "AUROC, 5+ (%)", "AUPRC, 5+ (%)")
-GAP_COLUMN = WEIGHTED_GAP_COLUMN
+# S2 ranks the models by their mean gap from the best of the pool (the average precision
+# for 10+ cases, every year weighted equally); models tied on it are ordered by
+# these scores of the cases including imports, averaged over 2022-2025 (S1),
+# the first one first, higher first
+TIE_BREAKS = ("AUROC, 10+ (%)", "Average precision, 5+ (%)", "AUROC, 5+ (%)")
+GAP_COLUMN = MEAN_GAP_COLUMN
 CANDIDATES_SHOWN = 3
 
 
@@ -151,11 +150,11 @@ def design_model(design, rows, scaled, adjacency_matrix, **model_arguments):
     )
 
 
-def select_best_statistical_model(s3, s1):
+def select_best_statistical_model(s2, s1):
     """
     The design that the S2 table (model_consistency_across_years) ranks first
-    among the statistical models: the smallest event-weighted mean gap from
-    the best of the pool in the AUROC for 10+ cases, ties (the same rounded gap) broken by
+    among the statistical models: the smallest mean gap from the best of the
+    pool in the average precision for 10+ cases, ties (the same rounded gap) broken by
     TIE_BREAKS on the S1 means. Returns the design and the first
     CANDIDATES_SHOWN models of the ranking with their gaps (the models near the top are
     often within a tenth of a point).
@@ -166,10 +165,10 @@ def select_best_statistical_model(s3, s1):
         & (pl.col("Condition") == cases)
     ).select("Model", *TIE_BREAKS)
     ranking = (
-        s3.filter(pl.col("Pool") == "Statistical")
+        s2.filter(pl.col("Pool") == "Statistical")
         .select(
             "Model",
-            MEAN_AUROC_COLUMN,
+            MEAN_SCORE_COLUMN,
             GAP_COLUMN,
             LARGEST_GAP_COLUMN,
         )
@@ -184,34 +183,3 @@ def select_best_statistical_model(s3, s1):
     )
     best = ranking["Model"][0]
     return DESIGNS_BY_NAME[best], ranking.head(CANDIDATES_SHOWN)
-
-
-def write_record(path, design, years, choice):
-    """Record the design a fit used (and `choice`, the reason and the date of
-    the choice of the headline model) so that the scripts that predict from
-    its draws build the same model."""
-    record = dict(
-        name=design.name,
-        design=asdict(design),
-        training_years=list(years),
-        choice=choice,
-    )
-    with open(path, "w") as f:
-        json.dump(record, f, indent=2)
-
-
-def read_record(path):
-    """The design and the training years recorded by write_record."""
-    with open(path) as f:
-        record = json.load(f)
-    design = ModelDesign(**record["design"])
-    assert design.name == record["name"], (
-        "the recorded design has changed name"
-    )
-    return design, record["training_years"]
-
-
-def record_file_name(globals_prior_sd):
-    """The name of the record of the design that script 07 fitted with this
-    globals prior sd (in the outputs folder, next to its posterior samples)."""
-    return f"risk_projection_model_globals_prior_sd={globals_prior_sd}.json"

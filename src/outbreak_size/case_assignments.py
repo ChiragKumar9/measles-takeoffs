@@ -95,7 +95,7 @@ def shapefile_counties(data_dir: str) -> pl.DataFrame:
     ).sort("fips")
 
 
-def place_name(row, path: str) -> str:
+def place_name(row: dict[str, str], path: str) -> str:
     """The name of the place of an assignment row (a dict with state, county
     and geo_unit): a multi-county unit has the name of UNIT_KEYS, a county
     its spelling in the vaccination data."""

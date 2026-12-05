@@ -175,16 +175,18 @@ def test_table_has_a_row_per_year_condition_and_the_average():
     assert first["Places scored"].item() == 10
     # the observed counts 3, 7, 12 and 25
     assert first["Places with 3+ cases"].item() == 4
-    # a flag of the top 10% of 10 places marks 1 place, of the top 20% 2
-    assert first["Places flagged, top 10%"].item() == 1
-    assert first["Places flagged, top 20%"].item() == 2
+    # a flag of the top 10% of 10 places marks 1 place, of the top 20% 2 (the scores
+    # of this model have no ties), at every level
+    assert first["Places flagged, 5+, top 10%"].item() == 1
+    assert first["Places flagged, 5+, top 20%"].item() == 2
+    assert first["Places flagged, 20+, top 20%"].item() == 2
     # the average of the years has no counts
     average = table.filter(
         (table["Model"] == "with draws")
         & (table["Condition"] == CONDITIONS[0])
         & (table["Evaluation year"] == "2021-2025")
     )
-    assert average["Places flagged, top 10%"].item() is None
+    assert average["Places flagged, 5+, top 10%"].item() is None
 
 
 def test_metrics_of_a_model_are_those_of_the_mean_of_its_draws():
@@ -256,22 +258,22 @@ def test_flagging_the_top_share_by_hand():
     assert m[("NPV", True)] == pytest.approx(100 * 6 / 8)
 
 
-def test_flags_of_tied_places_are_split_like_a_random_choice():
-    # no information in the score: the share flagged is the share found, and
-    # the PPV is the share of places with the outcome
+def test_flags_of_a_tie_that_crosses_the_cutoff_are_left_out():
+    # no information in the score: all ten places tie, the block crosses the cutoff
+    # of 2 places, so nothing is flagged and the sensitivity and the PPV are 0 (NaN)
     outcome = np.array([1, 0, 1, 0, 0, 0, 0, 0, 0, 1], dtype=bool)
     m = top_share_metrics(np.zeros(10), outcome, outcome, 0.2)
-    assert m[("Sensitivity", False)] == pytest.approx(20)
-    assert m[("PPV", False)] == pytest.approx(30)
-    assert m[("Specificity", False)] == pytest.approx(80)
+    assert m[("Sensitivity", False)] == pytest.approx(0)
+    assert np.isnan(m[("PPV", False)])
+    assert m[("Specificity", False)] == pytest.approx(100)
     assert top_share_column("PPV", 5, 0.1, True) == (
         "PPV, 5+, top 10%, any window (%)"
     )
 
 
-def test_fixed_flag_count_ties_the_four_metrics_together():
+def test_the_four_metrics_follow_from_the_flagged_places_that_had_the_outcome():
     rng = np.random.default_rng(3)
-    score = rng.normal(size=200)
+    score = rng.normal(size=200)  # no ties: 20 places are flagged
     outcome = rng.random(200) < 0.1
     m = top_share_metrics(score, outcome, outcome, 0.1)
     # sensitivity = PPV * flagged / positives, whatever the score
@@ -325,7 +327,7 @@ def test_count_columns_are_in_the_table_and_the_same_for_every_model():
     book, _ = two_year_book()
     table = book.table()
     counts = count_columns()
-    assert counts[0] == "Places scored" and len(counts) == 8
+    assert counts[0] == "Places scored" and len(counts) == 6
     assert all(column in table.columns for column in counts)
     yearly = table.filter(
         (table["Evaluation year"] == "2021")
@@ -449,3 +451,45 @@ def test_the_score_book_keeps_the_forecast_given_for_the_cases_only():
     outbreak = book.place_values[("m", 2021, CONDITIONS[1])]["forecast"]
     assert cases.tolist() == pytest.approx(given.tolist())
     assert outbreak.tolist() == pytest.approx(draws.mean(axis=0).tolist())
+
+
+def test_the_places_flagged_are_those_of_the_model_a_tie_across_the_cutoff_is_left_out():
+    truth = np.array([9, 0, 0, 7, 0, 0, 0, 12, 0, 1])
+    distinct = np.arange(10.0)
+    tied = np.array(
+        [3.0, 3, 3, 2, 2, 1, 1, 0, 0, 0]
+    )  # ten places, the top 3 tie
+    for score, top10, top20 in ((distinct, 1, 2), (tied, 0, 0)):
+        row = score_condition(
+            "m", 2021, CONDITIONS[0], truth, score, None, None
+        )
+        assert row["Places flagged, 10+, top 10%"] == top10
+        assert row["Places flagged, 10+, top 20%"] == top20
+    # a tie below the cutoff changes nothing: 1 place flagged for 10%, 2 for 20%
+    low_tie = np.array([9.0, 8, 7, 6, 5, 4, 3, 2, 1, 1])
+    row = score_condition("m", 2021, CONDITIONS[0], truth, low_tie, None, None)
+    assert (
+        row["Places flagged, 10+, top 10%"],
+        row["Places flagged, 10+, top 20%"],
+    ) == (1, 2)
+    # a model without a score of its own per level is flagged the same at every level
+    assert (
+        row["Places flagged, 5+, top 20%"]
+        == row["Places flagged, 20+, top 20%"]
+    )
+
+
+def test_flagged_counts_are_one_row_per_model_year_and_condition_without_the_average():
+    import polars as pl
+
+    from outbreak_size.county_scores import flagged_counts
+
+    book, _ = two_year_book()
+    table = flagged_counts(book.table())
+    assert (
+        table.height == 2 * 2 * 2
+    )  # models x conditions x years: no average row
+    assert table.columns[:3] == ["Model", "Evaluation year", "Condition"]
+    assert "Places flagged, 10+, top 20%" in table.columns
+    assert not any(c.startswith("Places scored") for c in table.columns)
+    assert not table["Evaluation year"].cast(pl.String).str.contains("-").any()

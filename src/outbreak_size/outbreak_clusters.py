@@ -1,6 +1,6 @@
 """
 The clusters of 2025 outbreaks that are left out of the share of cases in
-multi-county outbreaks (panel d of figure_predicting_county_level_outbreaks.py)
+multi-county outbreaks (panel c of figure_predicting_county_level_outbreaks.py)
 and out of the fits of script 02 (its leave-one-cluster-out runs).
 
 A cluster is a group of outbreak places (3 or more outbreak cases in the year)
@@ -27,6 +27,11 @@ CLUSTER_TAGS = {
     "Upstate SC": "upstate_sc",
     "Utah-Arizona": "utah_arizona",
 }
+# the fit that leaves out the whole of 2025 (every place of the year, the
+# clusters and all the others), beside the fits that leave out one cluster;
+# its files are tagged `_leave_out_omit_2025`
+OMIT_2025_NAME = "all of 2025"
+LEAVE_OUT_TAGS = {**CLUSTER_TAGS, OMIT_2025_NAME: "omit_2025"}
 
 
 def region_members():
@@ -35,9 +40,7 @@ def region_members():
     district), by the name the place has in the case data.
     """
     members = higher_level_regions()
-    # the commented list of "District 1" has 21075 and 21087, which are
-    # Kentucky counties, in place of 22075 and 22087: with those corrected it
-    # is the list of "Region 1, Louisiana"
+    # "District 1" in the case data is Region 1, Louisiana
     members["District 1"] = members["Region 1, Louisiana"]
     return members
 
@@ -256,7 +259,7 @@ def drop_places_of_year(df, places, year):
 
 def cluster_seeds_2025(adjacency_data, regions):
     """
-    The seeds of the clusters of 2025 outbreaks that panel d of
+    The seeds of the clusters of 2025 outbreaks that panel c of
     figure_predicting_county_level_outbreaks.py leaves out one at a time,
     {name: [county fips and names of regions]}. A seed is a county or a
     region that official sources name as part of the outbreak, whatever its
@@ -306,8 +309,6 @@ def cluster_seeds_2025(adjacency_data, regions):
     #   https://dph.sc.gov/news/dph-announces-end-measles-outbreak-upstate-997-cases
     #   The outbreak (997 cases, October 2025-March 2026) as reported by SC DPH:
     #   MMWR 75(33):516, PMID 42658733, https://doi.org/10.15585/mmwr.mm7533a1
-    #   Note: the SC counts of the case data add up to 847, the DPH total of
-    #   January 30, 2026; DPH reported 176 cases by December 30, 2025.
     upstate_sc = [
         fip_getter.get_county_fips(county, "South Carolina")
         for county in [
@@ -334,13 +335,14 @@ def cluster_seeds_2025(adjacency_data, regions):
     #   https://doi.org/10.1056/EVIDpha2600141
     #   Only Mohave is a seed in Arizona: the sources name no other Arizona county
     #   (and no other Arizona place has 3+ cases in 2025).
-    #   Open: there is no MMWR; the linkage evidence covers the border core
-    #   (Washington County and Mohave), and the rest of Utah is left out because
-    #   Utah DHHS counts the whole state as one outbreak. Utah DHHS gives the
-    #   cases by health district in a map and a dashboard
-    #   (https://files.epi.utah.gov/Utah%20measles%20dashboard.html) that were
-    #   not read. Mesa County, CO is left out only because it borders Grand
-    #   County, UT (no official source links it to this outbreak).
+    #   No MMWR covers the whole outbreak: the linkage evidence covers the
+    #   border core (Washington County and Mohave), and the rest of Utah is
+    #   left out because Utah DHHS counts the whole state as one outbreak.
+    #   Utah DHHS gives the cases by health district in a map and a dashboard
+    #   (https://files.epi.utah.gov/Utah%20measles%20dashboard.html); the
+    #   seeds do not use them. Mesa County, CO is not a seed: it is left out
+    #   only if it joins the cluster by bordering Grand County, UT (no
+    #   official source links it to this outbreak).
     # every Utah county, and every region (health district) made of Utah counties
     utah_places = sorted(
         set(

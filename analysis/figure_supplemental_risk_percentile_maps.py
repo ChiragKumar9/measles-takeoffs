@@ -10,18 +10,19 @@ in a 2x2 layout.
 A county's percentile is that of its mean over the posterior draws (the
 highest being the highest risk), the same ranking as panel e of
 figure_validation_and_risk_projections.py (outbreak_size.ranking.risk_percentile)
-and the same colours. The cases of a draw are the importation probability times
-the outbreak size (clipped at the population of the county) plus the expected
-importations, the vaccination scenario being `baseline` (vaccination trends
-continue), with no conditioning on the imports of 2025 (as in panel e).
+and the same colours. The cases of a draw are the probability that the county is
+seeded times the outbreak size (clipped at the population of the county) plus the
+expected importations, both from the seeding of the year
+(outbreak_size.future_seeding), the vaccination scenario being `baseline`
+(vaccination trends continue).
 
 2027 (the first projected year: the fit has seen the cases through 2026) is read
 from outputs/assembled_projection_results.csv (script 09: the columns
 unconditioned_count_rank and unconditioned_incidence_rank, those of panel e of
 figure_validation_and_risk_projections.py). 2027-2030 is
 built here from the draws of script 07 (risk_projections_baseline_<year>_*.npz):
-every draw adds up the cases of the four years, with the same importation draws
-in each year (as in the policy figure), and the counties are ranked on that sum.
+every draw adds up the cases of the four years, with the seeding of each year
+(as in the policy figure), and the counties are ranked on that sum.
 
 Run after 07_risk_projections.py and 09_assemble_projection_results.py (and the
 importation draws of 08). Writes figures/figure_supplemental_risk_percentile_maps.png
@@ -41,9 +42,13 @@ import numpy as np
 import polars as pl
 import yaml
 
-from outbreak_size.importation import load_future_importation_draws
+from outbreak_size.future_seeding import (
+    baseline_risk_by_year,
+    load_future_seeding,
+)
 from outbreak_size.ranking import risk_percentile
-from outbreak_size.samples_io import load_samples
+from outbreak_size.samples_io import LazyDraws
+from outbreak_size.scenarios import VACCINATION_SCENARIO_LABELS
 from outbreak_size.validation import require_width
 
 root = os.path.dirname(os.path.dirname(__file__))
@@ -70,6 +75,11 @@ SCENARIO = "baseline"
 # the year whose projection dataset gives the population of the counties
 LOCATIONS_YEAR = 2027
 RISK_LABEL = "Outbreak risk percentile"
+# layout of the figure, in inches: the height of a row of maps, the space
+# under it for the colour bar and its labels, the gap between map and bar
+MAP_ROW_INCHES = 6.6
+SPACER_INCHES = 2.4
+COLORBAR_GAP_INCHES = 0.05
 
 
 def future_cumulative_ranks(years, scenario, globals_prior_sd):
@@ -80,13 +90,18 @@ def future_cumulative_ranks(years, scenario, globals_prior_sd):
     columns cumulative_count_rank and cumulative_incidence_rank.
 
     Each draw is: for every year, min(outbreak size, population) times the
-    importation probability plus the expected importations (cases of the
-    county, as in outbreak_size.results.county_results), summed over the years
-    with the same importation draws in every year.
+    probability that the county is seeded plus the expected importations (cases
+    of the county, as in outbreak_size.results.county_results), both of the
+    seeding of the year, summed over the years.
     """
-    probability, counts, fips = load_future_importation_draws(output_dir)
-    probability = np.asarray(probability, dtype=np.float64)
-    counts = np.asarray(counts, dtype=np.float64)
+    seeding = load_future_seeding(
+        output_dir,
+        os.path.join(root, "data"),
+        params["future_seeding"],
+        params["seed"],
+        baseline_risk_by_year(output_dir, globals_prior_sd),
+    )
+    fips = seeding.fips
     locations = pl.read_csv(
         os.path.join(
             output_dir, f"projection_dataset_baseline_{LOCATIONS_YEAR}.csv"
@@ -105,16 +120,24 @@ def future_cumulative_ranks(years, scenario, globals_prior_sd):
     )
     assert ordered["pop"].null_count() == 0, "a county has no population"
     pop = ordered["pop"].to_numpy().astype(np.float64).reshape(1, -1)
+    # the draws of every scenario of script 07 as it saved them
+    scenario_draws = LazyDraws(
+        {
+            (name, year): os.path.join(
+                output_dir,
+                f"risk_projections_{name}_{year}_globals_prior_sd={globals_prior_sd}.npz",
+            )
+            for name in VACCINATION_SCENARIO_LABELS
+            for year in years
+        },
+        n_columns=len(fips),
+    )
 
-    cumulative = np.zeros_like(probability)
+    cumulative = np.zeros((seeding.n_draws, len(fips)))
     for year in years:
+        probability, counts = seeding(year)
         size = require_width(
-            load_samples(
-                os.path.join(
-                    output_dir,
-                    f"risk_projections_{scenario}_{year}_globals_prior_sd={globals_prior_sd}.npz",
-                )
-            ),
+            scenario_draws[(scenario, year)],
             len(fips),
             f"{scenario} {year} draws",
         )
@@ -155,7 +178,25 @@ if __name__ == "__main__":
         (1, 0): (first_year["fips"], first_year["unconditioned_count_rank"]),
         (1, 1): (future["fips"], future["cumulative_count_rank"]),
     }
-    fig, ax = plt.subplots(2, 2, figsize=(22, 15))
+    # layout (inches): two rows of maps with the colour bar under each, the
+    # spacer between the rows holds the colour bar and its labels
+    map_inches, spacer_inches = MAP_ROW_INCHES, SPACER_INCHES
+    fig = plt.figure(figsize=(22, (2 * map_inches + spacer_inches) / 0.95))
+    grid = fig.add_gridspec(
+        3,
+        2,
+        height_ratios=[map_inches, spacer_inches, map_inches],
+        hspace=0,
+        wspace=0.04,
+        left=0.03,
+        right=0.99,
+        top=0.99,
+        bottom=0.04,
+    )
+    ax = np.array(
+        [[fig.add_subplot(grid[row, col]) for col in (0, 1)] for row in (0, 2)]
+    )
+    colorbars = {}
     for (row, column), (fips, values) in panels.items():
         validation_figure.map_fips_code_data(
             fips,
@@ -166,9 +207,27 @@ if __name__ == "__main__":
             cbar_type="percentile_risk",
             point_data=None,
         )
+        colorbars[row, column] = fig.axes[-1]
+    # each map fills its cell from the top, its colour bar sits right under it
+    for row, column in colorbars:
+        ax[row, column].set_position(grid[2 * row, column].get_position(fig))
+        ax[row, column].set_anchor("N")
+    fig.canvas.draw()
+    for (row, column), colorbar_ax in colorbars.items():
+        shown = ax[row, column].get_position()
+        bar = colorbar_ax.get_position()
+        gap = COLORBAR_GAP_INCHES / fig.get_size_inches()[1]
+        colorbar_ax.set_position(
+            [
+                shown.x0 + (shown.width - bar.width) / 2,
+                shown.y0 - bar.height - gap,
+                bar.width,
+                bar.height,
+            ]
+        )
     ax[0, 0].set_title(f"{FUTURE_YEARS[0]}", fontsize=36)
     ax[0, 1].set_title(
-        f"{FUTURE_YEARS[0]}–{FUTURE_YEARS[-1]}, cases added up", fontsize=36
+        f"Cumulative {FUTURE_YEARS[0]}–{FUTURE_YEARS[-1]}", fontsize=36
     )
     for row, label in enumerate(("Incidence", "Count")):
         ax[row, 0].text(
@@ -183,7 +242,6 @@ if __name__ == "__main__":
         )
     for (row, column), letter in zip(panels, "abcd"):
         validation_figure.panel_letter(ax[row, column], letter)
-    fig.tight_layout()
     for ext in ["png", "pdf"]:
         fig.savefig(
             os.path.join(

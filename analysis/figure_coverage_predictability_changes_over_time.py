@@ -353,7 +353,7 @@ def plot_coverage_distribution(
     )
 
     # boxplot and swarmplot of coverage distributions
-    # SWAPPED: Now plotting horizontally with bigger outbreaks higher up
+    # horizontal layout, with bigger outbreaks higher up
     offset = 0.2
 
     # Reverse the order so bigger outbreaks are higher up (at higher y values)
@@ -461,11 +461,11 @@ def plot_coverage_distribution(
         else 0,  # ≥20 cases
         max(data_post_reversed[2])
         if len(data_post_reversed[2]) > 0
-        else 0,  # 0 cases (changed from [4])
+        else 0,  # 0 cases
     )
     bar_position = x_max + 2
 
-    # Draw the significance bar (now vertical)
+    # Draw the significance bar (vertical)
     ax.plot(
         [bar_position - 0.5, bar_position, bar_position, bar_position - 0.5],
         [y1, y1, y2, y2],
@@ -646,10 +646,9 @@ def plot_coverage_distribution_r01(
     vaccination_metric="estimated_mmr_cov",
 ):
     """
-    R01-only standalone figure, replicating the pre-refactor style of
-    `plot_coverage_distribution` (commit a5b9c36): vertical violins, buckets
-    0 / 1-3 / 4-9 / >=10 cases, 2011-2020 vs 2021-2025 side by side. Doesn't
-    print the Spearman/KS stats that version printed.
+    R01-only standalone figure: vertical violins, buckets 0 / 1-3 / 4-9 /
+    >=10 cases, 2011-2020 vs 2021-2025 side by side. Prints no Spearman/KS
+    statistics.
     """
     cases_threshold = 10
     df = df.with_columns(
@@ -1478,7 +1477,8 @@ if __name__ == "__main__":
     )
     plt.close(fig_r01_a)
 
-    # R01-only: replica of the older (pre-refactor) panel a style
+    # R01-only: standalone panel a (vertical violins; buckets 0 / 1-3 / 4-9
+    # / >=10 cases)
     fig_r01, ax_r01 = setup_plot(1, 1)  # type: ignore
     plot_coverage_distribution_r01(
         df,

@@ -121,7 +121,7 @@ def test_a_model_without_a_spatial_term_is_never_refit(tmp_path):
 
 
 def test_records_written_at_the_same_time_all_survive(tmp_path):
-    # the two lanes of the rolling validation record to one file
+    # several fits can write their convergence records to the same file at once
     path = str(tmp_path / "record.csv")
     labels = [f"fit {i}" for i in range(24)]
     with ThreadPoolExecutor(max_workers=8) as pool:

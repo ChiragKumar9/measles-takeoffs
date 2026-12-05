@@ -110,7 +110,8 @@ def test_cdc_has_one_row_per_state_and_year_and_only_states(cdc):
 def test_state_level_series_is_the_cdc_series_only(tmp_path):
     rows = [("States", "X", "2020-21", "MMR", "2 doses", "94.0")]
     cdc_rows(rows).write_csv(tmp_path / CDC_FILE)
-    # the curated file of 13 states is no longer read, if it is still there
+    # a curated state file left in the directory is ignored: the state series
+    # is the CDC series only
     pl.DataFrame(
         {
             "state": ["X"],

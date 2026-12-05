@@ -41,7 +41,7 @@ def project_coverage_scenarios(
 ):
     """
     Project vaccine coverage, nonmedical exemption, and medical exemption rates
-    under 5 scenarios.
+    under 6 scenarios.
 
     Parameters:
     -----------
@@ -296,7 +296,7 @@ def project_coverage_scenarios(
         ("universal_worsening", apply_scenario_c),
         ("targeted_improvement", apply_scenario_d),
         ("universal_improvement", apply_scenario_e),
-        ("no_change", apply_scenario_f),  # Add this line
+        ("no_change", apply_scenario_f),
     ]
 
     # 8. Create projections for each scenario
